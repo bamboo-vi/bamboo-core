@@ -1139,9 +1139,9 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "uvie"
-version = "2.8.1"
+version = "3.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a59d9e32088a3bbe272512f63f089002fd602f8f3d140c69b661b2c6fdc4d078"
+checksum = "d411714f9a7890f5f38b038a0d4c7b62f7efab24ac8a0613a972f01e5e229624"
 dependencies = [
  "cbindgen",
 ]
