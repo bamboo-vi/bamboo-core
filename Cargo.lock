@@ -989,9 +989,9 @@ checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 
 [[package]]
 name = "skey-engine"
-version = "0.1.23"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e34b7eb6b87136511e974665082f2f2de4be98cf1c9cbd8ad96b4a6c2127e09"
+checksum = "fe2b7494da47bf19715bb0e66342ba51e6be444851fca222947fb5393f9a79b4"
 dependencies = [
  "libc",
 ]
