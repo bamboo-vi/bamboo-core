@@ -41,7 +41,10 @@ rustc-hash = "2"
 wasm-bindgen = { version = "0.2", optional = true }
 
 [features]
-default = []
+default = ["ffi"]
+# The C API (`bamboo_*` functions). Rust users that link into a cdylib can turn
+# it off so the library does not export those symbols.
+ffi = []
 parallel = ["rayon"]
 wasm = ["wasm-bindgen"]
 

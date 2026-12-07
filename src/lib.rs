@@ -176,6 +176,7 @@ mod orthography;
 pub(crate) use dfa::flattener;
 pub(crate) use orthography::{phonetics, spelling, syllable};
 
+#[cfg(feature = "ffi")]
 pub mod ffi;
 pub mod wasm;
 

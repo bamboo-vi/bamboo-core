@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `ffi` feature, on by default, for the C API. A Rust crate built as a `cdylib` no longer exports
+  the 29 `bamboo_*` functions when no crate in its dependency graph turns `ffi` on (Cargo merges
+  features, so every dependent needs `default-features = false`).
+
 ## [0.6.1] - 2026-11-26
 
 ### Changed
