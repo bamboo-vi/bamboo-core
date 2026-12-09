@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `Engine` implements `Clone`. A clone types on exactly as the engine would and shares nothing that
+  either changes, so a caller can try a key on a copy. Cloning copies the engine's DFA cache, so it
+  costs more the more distinct words were typed: about 0.03 ms after 1,000 and 0.9 ms after 20,000.
+
 ## [0.6.1] - 2026-11-26
 
 ### Changed

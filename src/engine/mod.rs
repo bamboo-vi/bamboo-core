@@ -51,7 +51,7 @@ pub struct EditDelta<'a> {
 ///
 /// It maintains an internal buffer of transformations and produces the correctly marked Vietnamese text.
 /// The engine uses a hybrid approach combining a Rule Engine with a Lazy JIT DFA for peak performance.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Engine {
     // Hot per-keystroke state first so it shares the first cache lines;
     // cold committed text and lazy boxes live at the tail.
