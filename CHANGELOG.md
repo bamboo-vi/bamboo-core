@@ -6,9 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- `Engine` implements `Clone`. A clone types on exactly as the engine would and shares nothing that
-  either changes, so a caller can try a key on a copy. Cloning copies the engine's DFA cache, so it
-  costs more the more distinct words were typed: about 0.03 ms after 1,000 and 0.9 ms after 20,000.
+- `Engine` implements `Clone`. A clone types on exactly as the engine would, so a caller can try a
+  key on a copy. Clones share the engine's DFA cache and never write to it, so the cost of a clone
+  no longer grows with the cache. A clone still copies the committed text that full-text tracking
+  keeps (on by default); after a `reset` or with tracking off, a clone takes under a microsecond.
+  While a clone is alive the engine stops adding to the cache too (it still types right, uncached);
+  it caches again from the next word once clones are gone.
+
+### Changed
+
+- `dfa_state_count`, `dfa_arena_len`, `dfa_flat_len`, `dfa_states_capacity`, `dfa_arena_capacity`
+  and `dfa_flat_capacity` are no longer `const fn`: the cache now sits behind an `Arc`.
 
 ## [0.6.1] - 2026-11-26
 

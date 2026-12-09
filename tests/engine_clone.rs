@@ -54,3 +54,22 @@ fn typing_on_a_clone_leaves_the_engine_alone() {
     type_on(&mut engine, "w");
     assert_eq!(state(&engine), state(&typed(&telex, "vieejt namw")));
 }
+
+#[test]
+fn a_clone_shares_the_cache_and_writes_nothing_to_it() {
+    let telex = InputMethod::telex();
+    let mut engine = typed(&telex, "vieejt nam ");
+    let cached = engine.dfa_state_count();
+    let mut clone = engine.clone();
+    type_on(&mut clone, "nguoiwf thuowng ");
+    assert_eq!(clone.output(), "");
+    assert_eq!(clone.dfa_state_count(), cached);
+    // The engine types right while the clone lives, and caches again once it is gone.
+    type_on(&mut engine, "xuaan");
+    assert_eq!(engine.output(), "xuân");
+    assert_eq!(engine.dfa_state_count(), cached);
+    drop(clone);
+    type_on(&mut engine, " hoaf");
+    assert_eq!(engine.output(), "hòa");
+    assert!(engine.dfa_state_count() > cached);
+}
