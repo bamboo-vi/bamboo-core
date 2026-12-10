@@ -51,7 +51,7 @@ pub struct EditDelta<'a> {
 ///
 /// It maintains an internal buffer of transformations and produces the correctly marked Vietnamese text.
 /// The engine uses a hybrid approach combining a Rule Engine with a Lazy JIT DFA for peak performance.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Engine {
     // Hot per-keystroke state first so it shares the first cache lines;
     // cold committed text and lazy boxes live at the tail.
@@ -85,7 +85,8 @@ pub struct Engine {
     /// guarded by `(active_len == 0 || current_state_id != 0)`, so a lookup
     /// from state 0 can only run on empty active text (true word start).
     dfa_detached: bool,
-    dfa: crate::dfa::Dfa,
+    /// Shared by clones: the cache is only written while no clone holds it.
+    dfa: Arc<crate::dfa::Dfa>,
     /// Resume hint for `last_syllable_start`: consecutive slow-path keys see
     /// the same prefix plus a short tail, so only suffix windows are
     /// re-validated. Self-validating (stale ⇒ full rescan), 16 bytes.
@@ -160,7 +161,7 @@ impl Engine {
             prev_preedit: String::with_capacity(32),
             delta_buf: String::with_capacity(32),
             just_committed: false,
-            dfa: crate::dfa::Dfa::new(),
+            dfa: Arc::new(crate::dfa::Dfa::new()),
             current_state_id: 0,
 
             snapshots: [Snapshot::default(); MAX_ACTIVE_TRANS],
@@ -357,7 +358,7 @@ impl Engine {
             snap.state_id = 0;
         }
         // Cached transitions were computed with the old settings.
-        self.dfa = crate::dfa::Dfa::new();
+        self.dfa = Arc::new(crate::dfa::Dfa::new());
         self.current_state_id = 0;
         self.dfa_detached = false;
         self.scratch_engine = None;
@@ -460,7 +461,7 @@ impl Engine {
     pub fn warm_up(&mut self) {
         let mut compiler = crate::dfa::DfaCompiler::new(&self.input_method, self.config);
         compiler.compile_common();
-        self.dfa = compiler.dfa;
+        self.dfa = Arc::new(compiler.dfa);
         self.current_state_id = 0;
         self.dfa_detached = false;
         // Snapshot state IDs refer to the discarded DFA — restoring them would
@@ -1281,7 +1282,19 @@ impl Engine {
         } else {
             work.as_slice()
         };
-        let next_id = self.dfa.add_state(cache_comp);
+        let Some(dfa) = Arc::get_mut(&mut self.dfa) else {
+            // A clone shares the cache: read it, but never write it. A miss
+            // detaches as a full cache does.
+            match self.dfa.find_state(cache_comp) {
+                Some(id) => self.current_state_id = id,
+                None => {
+                    self.dfa_detached = true;
+                    self.current_state_id = 0;
+                }
+            }
+            return;
+        };
+        let next_id = dfa.add_state(cache_comp);
         if next_id != 0 {
             // Link only on a known prefix; otherwise `current_state_id`
             // (e.g. state 0 over residue) does not describe the pre-key
@@ -1289,8 +1302,7 @@ impl Engine {
             // state itself still identifies the post-key active text, so
             // `current_state_id` is always updated.
             if prefix_known {
-                self.dfa.states[self.current_state_id as usize]
-                    .set_transition(lower_key as u8, next_id);
+                dfa.states[self.current_state_id as usize].set_transition(lower_key as u8, next_id);
             }
             self.current_state_id = next_id;
         } else if self.dfa.is_full() {
@@ -1644,13 +1656,13 @@ impl Engine {
 
     /// Returns the number of DFA states currently cached.
     #[must_use]
-    pub const fn dfa_state_count(&self) -> usize {
+    pub fn dfa_state_count(&self) -> usize {
         self.dfa.states.len()
     }
 
     /// Returns the number of Transformations stored in the DFA arena.
     #[must_use]
-    pub const fn dfa_arena_len(&self) -> usize {
+    pub fn dfa_arena_len(&self) -> usize {
         self.dfa.arena.len()
     }
 
@@ -1662,25 +1674,25 @@ impl Engine {
 
     /// Returns the number of bytes in the DFA flattened-output arena.
     #[must_use]
-    pub const fn dfa_flat_len(&self) -> usize {
+    pub fn dfa_flat_len(&self) -> usize {
         self.dfa.flat_len()
     }
 
     /// Returns DFA Vec capacities for memory accounting (states slots).
     #[must_use]
-    pub const fn dfa_states_capacity(&self) -> usize {
+    pub fn dfa_states_capacity(&self) -> usize {
         self.dfa.states_capacity()
     }
 
     /// Returns DFA arena capacity in [`Transformation`] slots.
     #[must_use]
-    pub const fn dfa_arena_capacity(&self) -> usize {
+    pub fn dfa_arena_capacity(&self) -> usize {
         self.dfa.arena_capacity()
     }
 
     /// Returns DFA flat-arena capacity in bytes.
     #[must_use]
-    pub const fn dfa_flat_capacity(&self) -> usize {
+    pub fn dfa_flat_capacity(&self) -> usize {
         self.dfa.flat_capacity()
     }
 

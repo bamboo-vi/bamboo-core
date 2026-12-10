@@ -9,6 +9,17 @@ All notable changes to this project will be documented in this file.
 - `ffi` feature, on by default, for the C API. A Rust crate built as a `cdylib` no longer exports
   the 29 `bamboo_*` functions when no crate in its dependency graph turns `ffi` on (Cargo merges
   features, so every dependent needs `default-features = false`).
+- `Engine` implements `Clone`. A clone types on exactly as the engine would, so a caller can try a
+  key on a copy. Clones share the engine's DFA cache and never write to it, so the cost of a clone
+  no longer grows with the cache. A clone still copies the committed text that full-text tracking
+  keeps (on by default); after a `reset` or with tracking off, a clone takes under a microsecond.
+  While a clone is alive the engine stops adding to the cache too (it still types right, uncached);
+  it caches again from the next word once clones are gone.
+
+### Changed
+
+- `dfa_state_count`, `dfa_arena_len`, `dfa_flat_len`, `dfa_states_capacity`, `dfa_arena_capacity`
+  and `dfa_flat_capacity` are no longer `const fn`: the cache now sits behind an `Arc`.
 
 ## [0.6.1] - 2026-11-26
 
