@@ -101,12 +101,21 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
       - name: Publish to crates.io
-        run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          if curl -fsSL -H "User-Agent: bamboo-core release (github-actions)" \
+              "https://crates.io/api/v1/crates/bamboo-core/${version}" >/dev/null 2>&1; then
+            echo "bamboo-core ${version} is already on crates.io, skipping publish."
+          else
+            cargo publish --locked
+          fi
 
   github-release:
-    needs: publish
+    needs: [verify, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
