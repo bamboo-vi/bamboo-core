@@ -29,6 +29,7 @@ jobs:
         env:
           RELEASE_REF_TYPE: ${{ github.ref_type }}
           RELEASE_REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
@@ -58,13 +59,14 @@ jobs:
             END { if (!found) exit 1 }
           ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
           test -s "$RUNNER_TEMP/release-notes.md"
-          # Tag pushes always publish. Branch pushes publish only when the
-          # version in Cargo.toml has no tag yet, so merging master into
-          # release while preparing a release stays a verify-only run.
+          # Tag pushes always publish. Branch pushes publish only when no
+          # GitHub release exists for the version in Cargo.toml yet, so
+          # merging master into release while preparing a release stays a
+          # verify-only run, and a failed publish retries on the next push.
           publish=false
           if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
             publish=true
-          elif [[ -z "$(git ls-remote --tags origin "refs/tags/${tag}")" ]]; then
+          elif ! gh release view "$tag" >/dev/null 2>&1; then
             publish=true
           fi
           {
@@ -87,10 +89,14 @@ jobs:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag "$RELEASE_TAG"
-          git push origin "$RELEASE_TAG"
+          if [[ -n "$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}")" ]]; then
+            echo "Tag ${RELEASE_TAG} already exists, skipping."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "$RELEASE_TAG"
+            git push origin "$RELEASE_TAG"
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
