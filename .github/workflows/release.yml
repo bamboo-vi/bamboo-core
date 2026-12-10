@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [release]
     tags:
       - "v*"
 
@@ -11,6 +12,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -21,15 +25,23 @@ jobs:
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - run: cargo test --all-features --locked
       - name: Validate release metadata
+        id: meta
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Expected a vMAJOR.MINOR.PATCH tag, got: $RELEASE_TAG" >&2
+          if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
+            tag="$RELEASE_REF_NAME"
+          else
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+            tag="v${version}"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a vMAJOR.MINOR.PATCH tag, got: $tag" >&2
             exit 1
           fi
-          version="${RELEASE_TAG#v}"
+          version="${tag#v}"
           python3 - "$version" <<'PY'
           import sys
           import tomllib
@@ -46,15 +58,39 @@ jobs:
             END { if (!found) exit 1 }
           ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
           test -s "$RUNNER_TEMP/release-notes.md"
+          # Tag pushes always publish. Branch pushes publish only when the
+          # version in Cargo.toml has no tag yet, so merging master into
+          # release while preparing a release stays a verify-only run.
+          publish=false
+          if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
+            publish=true
+          elif [[ -z "$(git ls-remote --tags origin "refs/tags/${tag}")" ]]; then
+            publish=true
+          fi
+          {
+            echo "tag=${tag}"
+            echo "publish=${publish}"
+          } >> "$GITHUB_OUTPUT"
 
   publish:
     needs: verify
+    if: needs.verify.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v7
+      - name: Tag version
+        if: github.ref_type == 'branch'
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$RELEASE_TAG"
+          git push origin "$RELEASE_TAG"
       - uses: dtolnay/rust-toolchain@stable
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
@@ -72,7 +108,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Extract changelog section
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
@@ -88,4 +124,4 @@ jobs:
         run: gh release create "$RELEASE_TAG" --verify-tag --title "bamboo-core $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
