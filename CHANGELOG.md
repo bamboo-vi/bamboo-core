@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
 ### Added
 
 - `ffi` feature, on by default, for the C API. A Rust crate built as a `cdylib` no longer exports
@@ -20,6 +22,9 @@ All notable changes to this project will be documented in this file.
 
 - `dfa_state_count`, `dfa_arena_len`, `dfa_flat_len`, `dfa_states_capacity`, `dfa_arena_capacity`
   and `dfa_flat_capacity` are no longer `const fn`: the cache now sits behind an `Arc`.
+- Dependencies updated: `phf` 0.11.3 → 0.13.1, `rustc-hash` 2.1.3 → 2.1.4, and `wasm-bindgen`
+  0.2.127 → 0.2.130 (with `web-sys`/`js-sys` 0.3.104 → 0.3.107). `Cargo.lock` refreshed across
+  the tree (64 package updates, mostly transitive patch bumps). Dev-only: `uvie` 3.1.6 → 3.1.7.
 
 ## [0.6.1] - 2026-11-26
 

@@ -16,6 +16,19 @@ A high-performance Vietnamese input method engine (IME) core written in Rust, po
 - **Forced word boundary signal**: `EditDelta::committed` / `just_committed()` tell the host when
   the transformation buffer fills mid-word, so no text is lost
 
+## What's new in 0.7.0
+
+- **`Engine` now implements `Clone`**, sharing the DFA cache between clones: a caller can try a
+  key on a copy instead of building a new engine and replaying the word. Clones never write to
+  the shared cache, so while a clone is alive the engine reads it without adding new states
+  (typing stays correct, uncached for new words) and resumes caching once clones are gone.
+- **The C API sits behind the `ffi` feature**, on by default: `cdylib` builds without it no
+  longer export the `bamboo_*` functions.
+- Six `dfa_*` accessor methods are no longer `const fn` (the cache now sits behind an `Arc`) —
+  the one breaking change in this release for callers using them in const contexts.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
 ## What's new in 0.6.1
 
 Two orthography fixes for the `ươ`/`uơ` rimes:
@@ -109,7 +122,7 @@ Editors").
 
 ```toml
 [dependencies]
-bamboo-core = "0.6.1"
+bamboo-core = "0.7.0"
 ```
 
 ### Legacy Charset Conversion (0.5.1)
