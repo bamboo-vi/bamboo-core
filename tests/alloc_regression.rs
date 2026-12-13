@@ -150,6 +150,20 @@ fn zero_alloc_output_str() {
 
 #[test]
 #[serial]
+fn viqr_encoding_allocates_at_most_once_for_long_input() {
+    let input = "tiếng Việt ".repeat(128);
+    let encoded = bamboo_core::encode_charset(bamboo_core::Charset::Viqr, &input);
+    assert_eq!(encoded, "tie^'ng Vie^.t ".repeat(128));
+
+    let measured = measure_allocs(|| {
+        black_box(bamboo_core::encode_charset(bamboo_core::Charset::Viqr, &input));
+    });
+
+    assert!(measured.0 <= 1, "VIQR encoding should need at most one allocation: {measured:?}");
+}
+
+#[test]
+#[serial]
 fn zero_alloc_viqr_without_codes() {
     let input = "x. a) hello, world";
     // The first call builds the VIQR code set.
