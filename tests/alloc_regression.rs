@@ -116,6 +116,18 @@ fn preset_engine_allocation_budget() {
     assert_eq!(first, (0, 0), "first ASCII delta should not need scratch allocation");
 }
 
+#[test]
+#[serial]
+fn custom_tone_definition_allocation_budget() {
+    let (n, _) = measure_allocs(|| {
+        black_box(bamboo_core::InputMethod::from_definition(
+            "Custom",
+            [("s", "DauSac"), ("f", "DauHuyen"), ("r", "DauHoi"), ("x", "DauNga")],
+        ));
+    });
+    assert!(n <= 3, "four tone rules should need only the three output vectors, got {n}");
+}
+
 fn warm_telex() -> Engine {
     let mut e = Engine::from_preset(InputMethodPreset::Telex);
     // Pre-warm DFA / strings so later measurements isolate the steady-state hot path.

@@ -251,7 +251,7 @@ where
             continue;
         };
 
-        im.rules.extend(parse_rules(key, line));
+        append_rules(&mut im.rules, key, line);
 
         if contains_uo_case_insensitive(line) {
             im.super_keys.push(key);
@@ -285,9 +285,9 @@ fn contains_uo_case_insensitive(s: &str) -> bool {
 }
 
 /// Parses rules for a given key based on its definition line.
-pub(crate) fn parse_rules(key: char, line: &str) -> Vec<Rule> {
+fn append_rules(rules: &mut Vec<Rule>, key: char, line: &str) {
     if let Some(tone) = TONES.get(line).copied() {
-        return vec![Rule {
+        rules.push(Rule {
             key,
             effect_type: EffectType::ToneTransformation,
             effect: tone as u8,
@@ -295,10 +295,10 @@ pub(crate) fn parse_rules(key: char, line: &str) -> Vec<Rule> {
             result: '\0',
             appended: ['\0'; 2],
             appended_len: 0,
-        }];
+        });
+    } else {
+        rules.extend(parse_toneless_rules(key, line));
     }
-
-    parse_toneless_rules(key, line)
 }
 
 /// Parses rules that don't involve tone transformations.
@@ -480,12 +480,14 @@ mod tests {
 
     #[test]
     fn parse_tone_rules() {
-        let rules = parse_rules('z', "XoaDauThanh");
+        let mut rules = Vec::new();
+        append_rules(&mut rules, 'z', "XoaDauThanh");
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].effect_type, EffectType::ToneTransformation);
         assert_eq!(rules[0].effect, Tone::None as u8);
 
-        let rules = parse_rules('x', "DauNga");
+        rules.clear();
+        append_rules(&mut rules, 'x', "DauNga");
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].effect_type, EffectType::ToneTransformation);
         assert_eq!(rules[0].get_tone(), Tone::Tilde);
