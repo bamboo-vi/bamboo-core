@@ -100,7 +100,7 @@ pub struct Engine {
     /// Keys behind `committed_text`, so `RAW | FULL_TEXT` can cover committed words.
     committed_raw: String,
     prev_preedit: String,
-    delta_buf: String,
+
     /// Set while processing a key that forced a word boundary (buffer
     /// overflow); read via [`Engine::just_committed`] and
     /// [`EditDelta::committed`], cleared at the start of every key.
@@ -159,7 +159,7 @@ impl Engine {
             config,
 
             prev_preedit: String::with_capacity(32),
-            delta_buf: String::with_capacity(32),
+
             just_committed: false,
             dfa: Arc::new(crate::dfa::Dfa::new()),
             current_state_id: 0,
@@ -850,9 +850,7 @@ impl Engine {
             // Forced word boundary: the engine committed the whole previous
             // preedit, so the host flushes it and this edit is relative to an
             // empty preedit.
-            self.delta_buf.clear();
-            self.delta_buf.push_str(&self.cached_output);
-            std::mem::swap(&mut self.prev_preedit, &mut self.delta_buf);
+            self.resync_prev_preedit();
             let insert = self.prev_preedit.as_str();
             return EditDelta { delete_chars: 0, delete_bytes: 0, insert, committed: true };
         }
@@ -865,9 +863,7 @@ impl Engine {
         let backspace_count = self.prev_preedit[lcp_bytes..].chars().count();
         let backspaces_bytes = prev_bytes.saturating_sub(lcp_bytes);
 
-        self.delta_buf.clear();
-        self.delta_buf.push_str(&self.cached_output);
-        std::mem::swap(&mut self.prev_preedit, &mut self.delta_buf);
+        self.resync_prev_preedit();
         let inserted_suffix = &self.prev_preedit[lcp_bytes..];
         EditDelta {
             delete_chars: backspace_count,
@@ -1644,7 +1640,7 @@ impl Engine {
         self.active_len = 0;
         self.active_upper_mask = 0;
         self.prev_preedit.clear();
-        self.delta_buf.clear();
+
         self.current_state_id = 0;
         self.snapshot_len = 0;
         self.english_bypass = false;

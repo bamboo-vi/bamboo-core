@@ -100,6 +100,22 @@ fn measure_allocs<F: FnOnce()>(f: F) -> (usize, usize) {
     (n, b)
 }
 
+#[test]
+#[serial]
+fn preset_engine_allocation_budget() {
+    let make = || Engine::from_preset(InputMethodPreset::Telex);
+    drop(make()); // Exclude one-time preset initialization.
+    let (n, _) = measure_allocs(|| {
+        black_box(make());
+    });
+    assert!(n <= 7, "preset engine construction used {n} allocations");
+    let mut engine = make();
+    let first = measure_allocs(|| {
+        black_box(engine.process_key_edit('a', Mode::English));
+    });
+    assert_eq!(first, (0, 0), "first ASCII delta should not need scratch allocation");
+}
+
 fn warm_telex() -> Engine {
     let mut e = Engine::from_preset(InputMethodPreset::Telex);
     // Pre-warm DFA / strings so later measurements isolate the steady-state hot path.
