@@ -84,6 +84,16 @@ fn bench_delta(c: &mut Criterion) {
 
 fn bench_backspace(c: &mut Criterion) {
     let mut group = c.benchmark_group("backspace");
+    group.bench_function("buffered_snapshot", |b| {
+        let mut e = fresh_engine();
+        b.iter(|| {
+            e.reset();
+            e.process_str("Hello", Mode::English);
+            e.process_key('n', Mode::Vietnamese);
+            e.undo_last_key();
+            black_box(e.output_str());
+        });
+    });
     group.bench_function("undo_last_key_x1", |b| {
         let mut e = warm_engine("tieengs");
         b.iter(|| {

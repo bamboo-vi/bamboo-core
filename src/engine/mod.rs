@@ -273,7 +273,8 @@ impl Engine {
                     Box::new([[Transformation::default(); MAX_ACTIVE_TRANS]; MAX_ACTIVE_TRANS])
                 }
                 let bufs = self.bypass_buffers.get_or_insert_with(alloc_bypass_buffers);
-                bufs[self.snapshot_len] = self.active_buffer;
+                bufs[self.snapshot_len][..self.active_len]
+                    .copy_from_slice(&self.active_buffer[..self.active_len]);
             }
             self.snapshot_len += 1;
         }
@@ -299,7 +300,8 @@ impl Engine {
         }
         if snap.flags & FLAG_NEEDS_BUFFER != 0 {
             if let Some(bufs) = &self.bypass_buffers {
-                self.active_buffer = bufs[self.snapshot_len];
+                let len = snap.active_len as usize;
+                self.active_buffer[..len].copy_from_slice(&bufs[self.snapshot_len][..len]);
             }
             self.active_len = snap.active_len as usize;
         } else if snap.state_id != 0 {
