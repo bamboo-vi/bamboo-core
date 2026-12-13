@@ -18,50 +18,48 @@ impl EngineRules {
     /// Constructs partitioned engine rules from an [`InputMethod`].
     pub fn from_input_method(im: &InputMethod) -> Self {
         let mut ascii_counts = [0usize; 128];
-        let mut non_ascii_keys: Vec<char> = Vec::new();
 
         for rule in &im.rules {
             let key = lower(rule.key);
             if (key as u32) < 128 {
                 ascii_counts[key as usize] += 1;
-            } else if !non_ascii_keys.contains(&key) {
-                non_ascii_keys.push(key);
             }
         }
 
         let mut all_rules = vec![Rule::default(); im.rules.len()];
         let mut ascii_rule_indices = [(0usize, 0usize); 128];
-        let mut ascii_write_pos = [0usize; 128];
+
         let mut offset = 0usize;
 
         for (ascii_char, &count) in ascii_counts.iter().enumerate() {
             if count > 0 {
-                ascii_rule_indices[ascii_char] = (offset, offset + count);
-                ascii_write_pos[ascii_char] = offset;
+                ascii_rule_indices[ascii_char] = (offset, offset);
                 offset += count;
             }
         }
 
-        let mut non_ascii_indices = Vec::with_capacity(non_ascii_keys.len());
-        let mut non_ascii_write_pos = Vec::with_capacity(non_ascii_keys.len());
-        for &k in &non_ascii_keys {
-            let count = im.rules.iter().filter(|r| lower(r.key) == k).count();
-            non_ascii_indices.push((k, (offset, offset + count)));
-            non_ascii_write_pos.push(offset);
-            offset += count;
-        }
+        let mut non_ascii_pos = offset;
 
         for rule in &im.rules {
             let key = lower(rule.key);
             if (key as u32) < 128 {
-                let pos = ascii_write_pos[key as usize];
-                all_rules[pos] = *rule;
-                ascii_write_pos[key as usize] += 1;
-            } else if let Some(idx) = non_ascii_keys.iter().position(|&k| k == key) {
-                let pos = non_ascii_write_pos[idx];
-                all_rules[pos] = *rule;
-                non_ascii_write_pos[idx] += 1;
+                let end = &mut ascii_rule_indices[key as usize].1;
+                all_rules[*end] = *rule;
+                *end += 1;
+            } else {
+                all_rules[non_ascii_pos] = *rule;
+                non_ascii_pos += 1;
             }
+        }
+
+        // Binary search needs sorted keys; stable sorting preserves rule priority within a key.
+        let tail = &mut all_rules[offset..];
+        tail.sort_by_key(|rule| lower(rule.key));
+        let mut non_ascii_indices = Vec::new();
+        for group in tail.chunk_by(|a, b| lower(a.key) == lower(b.key)) {
+            let end = offset + group.len();
+            non_ascii_indices.push((lower(group[0].key), (offset, end)));
+            offset = end;
         }
 
         let mut ascii_effect_keys = [false; 128];
@@ -104,6 +102,23 @@ impl EngineRules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_ranges_are_searchable_and_preserve_rule_priority() {
+        let mut im = InputMethod::default();
+        for (key, effect) in [('ơ', 1), ('a', 2), ('đ', 3), ('Ơ', 4)] {
+            im.rules.push(Rule { key, effect, ..Rule::default() });
+        }
+        let rules = EngineRules::from_input_method(&im);
+        for (key, effects) in [('đ', &[3][..]), ('ơ', &[1, 4][..])] {
+            let idx =
+                rules.non_ascii_rule_indices.binary_search_by_key(&key, |entry| entry.0).unwrap();
+            let (start, end) = rules.non_ascii_rule_indices[idx].1;
+            assert!(
+                rules.all_rules[start..end].iter().map(|r| r.effect).eq(effects.iter().copied())
+            );
+        }
+    }
 
     #[test]
     fn rule_indices_support_more_than_u16_rules() {
