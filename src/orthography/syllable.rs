@@ -438,7 +438,14 @@ fn extract_cvc_appending_indices<'a>(
     _composition: &[Transformation],
     app_indices: &'a [usize],
 ) -> (&'a [usize], &'a [usize], &'a [usize]) {
-    let mut results = ['\0'; MAX_ACTIVE_TRANS];
+    let mut results_arr = ['\0'; MAX_ACTIVE_TRANS];
+    let mut results_vec = Vec::new();
+    let results: &mut [char] = if app_indices.len() <= MAX_ACTIVE_TRANS {
+        &mut results_arr[..app_indices.len()]
+    } else {
+        results_vec.resize(app_indices.len(), '\0');
+        &mut results_vec
+    };
     for (i, &idx) in app_indices.iter().enumerate() {
         results[i] = _composition[idx].result;
     }
@@ -489,17 +496,25 @@ fn extract_cvc_appending_indices<'a>(
 }
 
 pub(crate) fn extract_cvc_trans(composition: &[Transformation]) -> Cvc {
-    let mut app_indices = [0usize; MAX_ACTIVE_TRANS];
+    let mut app_arr = [0usize; MAX_ACTIVE_TRANS];
+    let mut app_extra: Vec<usize> = Vec::new();
     let mut app_len = 0usize;
     for (i, t) in composition.iter().enumerate() {
-        if !t.has_target() && app_len < MAX_ACTIVE_TRANS {
-            app_indices[app_len] = i;
+        if !t.has_target() {
+            if app_len < MAX_ACTIVE_TRANS {
+                app_arr[app_len] = i;
+            } else {
+                if app_len == MAX_ACTIVE_TRANS {
+                    app_extra.extend_from_slice(&app_arr);
+                }
+                app_extra.push(i);
+            }
             app_len += 1;
         }
     }
+    let app_indices: &[usize] = if app_extra.is_empty() { &app_arr[..app_len] } else { &app_extra };
 
-    let (fc_idxs, vo_idxs, lc_idxs) =
-        extract_cvc_appending_indices(composition, &app_indices[..app_len]);
+    let (fc_idxs, vo_idxs, lc_idxs) = extract_cvc_appending_indices(composition, app_indices);
 
     let mut res = Cvc::default();
 
@@ -507,7 +522,6 @@ pub(crate) fn extract_cvc_trans(composition: &[Transformation]) -> Cvc {
     // vowel location by callers.
     for (k, &abs) in vo_idxs.iter().enumerate() {
         if k < res.vo_abs.len() {
-            debug_assert!(abs < MAX_ACTIVE_TRANS);
             res.vo_abs[k] = abs as u16;
             res.vo_abs_len += 1;
         }
@@ -532,25 +546,20 @@ pub(crate) fn extract_cvc_trans(composition: &[Transformation]) -> Cvc {
         }
     }
 
-    // Pre-compute bitmasks once for O(1) lookup in the loop below.
-    let fc_mask: u32 = fc_idxs.iter().fold(0u32, |m, &i| m | (1u32 << i));
-    let vo_mask: u32 = vo_idxs.iter().fold(0u32, |m, &i| m | (1u32 << i));
-    let lc_mask: u32 = lc_idxs.iter().fold(0u32, |m, &i| m | (1u32 << i));
-
     for trans in composition {
         if let Some(target_idx) = trans.target() {
-            let bit = if (target_idx as usize) < MAX_ACTIVE_TRANS { 1u32 << target_idx } else { 0 };
-            if (fc_mask & bit) != 0 {
+            let idx = target_idx as usize;
+            if fc_idxs.contains(&idx) {
                 if (res.fc_len as usize) < res.fc.len() {
                     res.fc[res.fc_len as usize] = *trans;
                     res.fc_len += 1;
                 }
-            } else if (vo_mask & bit) != 0 {
+            } else if vo_idxs.contains(&idx) {
                 if (res.vo_len as usize) < res.vo.len() {
                     res.vo[res.vo_len as usize] = *trans;
                     res.vo_len += 1;
                 }
-            } else if (lc_mask & bit) != 0 && (res.lc_len as usize) < res.lc.len() {
+            } else if lc_idxs.contains(&idx) && (res.lc_len as usize) < res.lc.len() {
                 res.lc[res.lc_len as usize] = *trans;
                 res.lc_len += 1;
             }
