@@ -15,10 +15,12 @@
 
 ## Các ca đã được giải quyết
 
-- **Dài hơn cửa sổ active:** cửa sổ có 32 transformation và từ 0.4.1 khi đầy sẽ commit phần
-  đầu, nên định danh như `getUserNameByIdentifier` không còn bị cắt preedit. Từ 0.6.0, ranh giới
-  chỉ xảy ra khi transformation của phím không vừa slot còn lại và được báo cho host qua
-  `EditDelta::committed` / `Engine::just_committed()` thay vì reset ngầm (issue #41).
+- **Dài hơn cửa sổ active:** từ bản chưa phát hành, stack biến đổi và bộ đệm active dùng cấp
+  phát động: 32 slot đầu vẫn nằm inline, từ dài hơn spill sang `Vec` thay vì bị chốt từ ở mốc
+  32. Từ định danh dài như `getUserNameByIdentifier` giữ nguyên một composition qua cả Backspace
+  và undo. Các bản 0.4.1–0.6.x từng chốt phần đầu khi đầy cửa sổ 32 slot; tín hiệu
+  `EditDelta::committed` / `Engine::just_committed()` vẫn còn trong API nhưng không còn được bật
+  chỉ vì độ dài.
 - **Horn `uow`:** từ 0.4.1, `duow` tạo `dươ` trong đúng lớp onset; `khuow` vẫn tạo `khuơ`. Sau 0.6.0,
   `cuow`, `kuow` và `uow` (VNI `uo7`) cũng tạo `ươ` ngay, khác `cvMatrix` của Go (#47); `uơ` chỉ
   còn sau `h kh qu th` (`thuở`, `huơ`, `khuơ`).

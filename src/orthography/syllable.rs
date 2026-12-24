@@ -35,13 +35,13 @@ fn raw_keys_of(trans_slice: &[Transformation], out: &mut [char; 4]) -> usize {
 #[inline]
 pub(crate) fn find_last_appending_entry(
     composition: &[Transformation],
-) -> Option<(u8, Transformation)> {
+) -> Option<(u16, Transformation)> {
     composition
         .iter()
         .enumerate()
         .rev()
         .find(|(_, trans)| trans.effect_type == EffectType::Appending)
-        .map(|(i, &t)| (i as u8, t))
+        .map(|(i, &t)| (i as u16, t))
 }
 
 /// Creates a new transformation that simply appends a character.
@@ -74,7 +74,7 @@ pub(crate) fn generate_appending_trans(
     new_appending_trans(lower_key, is_upper_case)
 }
 
-fn find_root_target(composition: &[Transformation], mut target: u8) -> u8 {
+fn find_root_target(composition: &[Transformation], mut target: u16) -> u16 {
     // Guard against out-of-bounds access and cycles (max depth = composition length).
     let max_depth = composition.len();
     let mut depth = 0;
@@ -255,7 +255,7 @@ pub(crate) struct Cvc {
     /// subset), in order. Locates vowels without value search, which mis-hits
     /// on identical twins (e.g. the second 'i' of "gii" after the gi-split
     /// moves the first into the onset).
-    pub vo_abs: [u8; MAX_ACTIVE_TRANS],
+    pub vo_abs: [u16; MAX_ACTIVE_TRANS],
     /// Number of indices in `vo_abs`.
     pub vo_abs_len: u8,
 }
@@ -282,7 +282,7 @@ fn resolve_appended_char(composition: &[Transformation], abs_idx: usize) -> char
     let app = &composition[abs_idx];
     let mut c = app.effect_on;
     for t in composition {
-        if t.target() != Some(abs_idx as u8) {
+        if t.target() != Some(abs_idx as u16) {
             continue;
         }
         match t.effect_type {
@@ -303,11 +303,11 @@ fn resolve_appended_char(composition: &[Transformation], abs_idx: usize) -> char
 }
 
 /// Index of the vowel that should carry the tone of `composition`.
-pub(crate) fn tone_target(composition: &[Transformation], std_style: bool) -> Option<u8> {
+pub(crate) fn tone_target(composition: &[Transformation], std_style: bool) -> Option<u16> {
     find_tone_target(composition, &extract_cvc_trans(composition), std_style)
 }
 
-fn find_tone_target(composition: &[Transformation], cvc: &Cvc, std_style: bool) -> Option<u8> {
+fn find_tone_target(composition: &[Transformation], cvc: &Cvc, std_style: bool) -> Option<u16> {
     if composition.is_empty() {
         return None;
     }
@@ -329,7 +329,7 @@ fn find_tone_target(composition: &[Transformation], cvc: &Cvc, std_style: bool) 
     }
 
     if appending_vowels_len == 2 && std_style {
-        let mut target: Option<u8> = None;
+        let mut target: Option<u16> = None;
         let has_u_horn = vowels.iter().any(|t| t.result == 'ư');
         let has_o_horn = vowels.iter().any(|t| t.result == 'ơ');
         if has_u_horn && has_o_horn {
@@ -431,7 +431,7 @@ fn get_last_tone_transformation(composition: &[Transformation]) -> Option<Transf
 fn is_free(composition: &[Transformation], trans_idx: usize, effect_type: EffectType) -> bool {
     composition
         .iter()
-        .all(|t| !(t.target() == Some(trans_idx as u8) && t.effect_type == effect_type))
+        .all(|t| !(t.target() == Some(trans_idx as u16) && t.effect_type == effect_type))
 }
 
 fn extract_cvc_appending_indices<'a>(
@@ -508,7 +508,7 @@ pub(crate) fn extract_cvc_trans(composition: &[Transformation]) -> Cvc {
     for (k, &abs) in vo_idxs.iter().enumerate() {
         if k < res.vo_abs.len() {
             debug_assert!(abs < MAX_ACTIVE_TRANS);
-            res.vo_abs[k] = abs as u8;
+            res.vo_abs[k] = abs as u16;
             res.vo_abs_len += 1;
         }
     }
@@ -735,7 +735,7 @@ fn is_valid_from(composition: &[Transformation], start: usize, end: usize, confi
         if let Some(target) = t.target() {
             let outside = (target as usize) < start;
             // Out of range, so it matches no letter, like Go's pointer that is in no list.
-            t.set_target(Some(if outside { MAX_ACTIVE_TRANS as u8 } else { target - start as u8 }));
+            t.set_target(Some(if outside { u16::MAX - 1 } else { target - start as u16 }));
         }
     }
     is_valid(part.as_slice(), false, config)
@@ -746,7 +746,7 @@ fn is_effective(composition: &[Transformation], target_idx: usize, new_rule: &Ru
     // target (e.g., "ss", "xx"). Deliberately left "not effective" so the
     // caller falls back to undo + literal key.
     if let Some(last) = composition.last()
-        && last.target() == Some(target_idx as u8)
+        && last.target() == Some(target_idx as u16)
         && last.effect_type == new_rule.effect_type
         && last.effect == new_rule.effect
         && last.key != '\0'
@@ -755,7 +755,7 @@ fn is_effective(composition: &[Transformation], target_idx: usize, new_rule: &Ru
         return false;
     }
 
-    let appending_idx = find_root_target(composition, target_idx as u8);
+    let appending_idx = find_root_target(composition, target_idx as u16);
     let appending = &composition[appending_idx as usize];
 
     let mut current_char = appending.effect_on;
@@ -798,9 +798,9 @@ fn is_effective(composition: &[Transformation], target_idx: usize, new_rule: &Ru
 fn find_mark_target_excluding(
     composition: &[Transformation],
     rules: &[Rule],
-    exclude_target: Option<u8>,
+    exclude_target: Option<u16>,
     config: Config,
-) -> (Option<u8>, Option<Rule>) {
+) -> (Option<u16>, Option<Rule>) {
     for (idx, trans) in composition.iter().enumerate().rev() {
         for rule in rules {
             if rule.effect_type != EffectType::MarkTransformation || rule.effect == 0 {
@@ -809,7 +809,7 @@ fn find_mark_target_excluding(
             if trans.result != rule.effect_on {
                 continue;
             }
-            let target = find_root_target(composition, idx as u8);
+            let target = find_root_target(composition, idx as u16);
             if Some(target) == exclude_target {
                 continue;
             }
@@ -839,7 +839,7 @@ pub(crate) fn find_target(
     applicable_rules: &[Rule],
     config: Config,
     cvc: &Cvc,
-) -> (Option<u8>, Option<Rule>) {
+) -> (Option<u16>, Option<Rule>) {
     find_target_excluding(composition, applicable_rules, config, None, cvc)
 }
 
@@ -848,15 +848,15 @@ pub(crate) fn find_target_excluding(
     composition: &[Transformation],
     applicable_rules: &[Rule],
     config: Config,
-    exclude_target: Option<u8>,
+    exclude_target: Option<u16>,
     cvc: &Cvc,
-) -> (Option<u8>, Option<Rule>) {
+) -> (Option<u16>, Option<Rule>) {
     for applicable_rule in applicable_rules {
         if applicable_rule.effect_type != EffectType::ToneTransformation {
             continue;
         }
 
-        let mut target: Option<u8> = None;
+        let mut target: Option<u16> = None;
         if config.free_tone_marking {
             let tone = applicable_rule.get_tone();
             if has_valid_tone(composition, cvc, tone) {
@@ -902,7 +902,7 @@ fn generate_undo_transformations(
 ) {
     for rule in rules {
         if rule.effect_type == EffectType::ToneTransformation {
-            let mut target: Option<u8> = None;
+            let mut target: Option<u16> = None;
             if config.free_tone_marking {
                 let tone = rule.get_tone();
                 if has_valid_tone(composition, cvc, tone) {
@@ -939,7 +939,7 @@ fn generate_undo_transformations(
         } else if rule.effect_type == EffectType::MarkTransformation {
             for (idx, trans) in composition.iter().enumerate().rev() {
                 if trans.result == rule.effect_on {
-                    let target = find_root_target(composition, idx as u8);
+                    let target = find_root_target(composition, idx as u16);
 
                     let undo_rule = Rule {
                         key: '\0',
@@ -1072,7 +1072,7 @@ pub(crate) fn generate_transformations(
             '\0',
             '\0',
             '\0',
-            Some((composition.len() - 1) as u8),
+            Some((composition.len() - 1) as u16),
             Mark::Raw as u8,
             EffectType::MarkTransformation,
             false,
@@ -1291,7 +1291,7 @@ mod tests {
         new_appending_trans(ch, false)
     }
 
-    fn mark_trans(target: u8) -> Transformation {
+    fn mark_trans(target: u16) -> Transformation {
         Transformation::new(
             '\0',
             '\0',
@@ -1311,7 +1311,7 @@ mod tests {
     fn cvc_vo_abs_indices() {
         let comp = [appending('g'), appending('i'), appending('i'), appending('ư'), appending('o')];
         let cvc = extract_cvc_trans(&comp);
-        assert_eq!(&cvc.vo_abs[..cvc.vo_abs_len as usize], &[2u8, 3, 4]);
+        assert_eq!(&cvc.vo_abs[..cvc.vo_abs_len as usize], &[2u16, 3, 4]);
         // Structural invariant: vo_abs[i] indexes the vowel equal to vo[i].
         for (k, &abs) in cvc.vo_abs[..cvc.vo_abs_len as usize].iter().enumerate() {
             assert_eq!(comp[abs as usize], cvc.vo_slice()[k]);
@@ -1320,11 +1320,11 @@ mod tests {
         // Real mobile shapes (precomposed ư): no twins, indices are direct.
         let comp2 = [appending('g'), appending('ư'), appending('o')];
         let cvc2 = extract_cvc_trans(&comp2);
-        assert_eq!(&cvc2.vo_abs[..cvc2.vo_abs_len as usize], &[1u8, 2]);
+        assert_eq!(&cvc2.vo_abs[..cvc2.vo_abs_len as usize], &[1u16, 2]);
 
         let comp3 = [appending('r'), appending('ư'), appending('ợ')];
         let cvc3 = extract_cvc_trans(&comp3);
-        assert_eq!(&cvc3.vo_abs[..cvc3.vo_abs_len as usize], &[1u8, 2]);
+        assert_eq!(&cvc3.vo_abs[..cvc3.vo_abs_len as usize], &[1u16, 2]);
     }
 
     /// Revision discipline: the threaded `&Cvc` must never cross a composition
@@ -1439,7 +1439,7 @@ mod tests {
                         '\0',
                         'a',
                         'a',
-                        Some(target as u8),
+                        Some(target as u16),
                         (r >> 16) as u8 % 6,
                         if is_tone {
                             EffectType::ToneTransformation

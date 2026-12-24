@@ -1,7 +1,6 @@
 #![allow(deprecated)]
 
 use crate::input_method::{EffectType, Rule, Tone};
-use std::mem::MaybeUninit;
 
 /// Whether undoing a key recomputes the target of an existing tone mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,11 +45,11 @@ impl From<RestoreMark> for bool {
     }
 }
 
-/// Maximum number of active transformations in a single syllable.
+/// Legacy fixed window size still used by the DFA cache and syllable locals.
 pub const MAX_ACTIVE_TRANS: usize = 32;
 
 /// Sentinel value representing `None` for a transformation target index.
-pub const TARGET_NONE: u8 = 0xFF;
+pub const TARGET_NONE: u16 = u16::MAX;
 
 /// Represents a single keypress or a transformation derived from it (e.g., adding a mark or tone).
 ///
@@ -64,7 +63,7 @@ pub struct Transformation {
     /// The resulting character after transformation.
     pub result: char,
     /// The index of the targeted transformation in the composition (`0xFF` = None).
-    pub(crate) target_idx: u8,
+    pub(crate) target_idx: u16,
     /// Transformation effect value (Tone or Mark enum value).
     pub effect: u8,
     /// Type of transformation (Appending, Mark, Tone, Replacing).
@@ -73,7 +72,7 @@ pub struct Transformation {
     pub is_upper_case: bool,
 }
 
-const _: () = assert!(std::mem::size_of::<Transformation>() == 16);
+const _: () = assert!(std::mem::size_of::<Transformation>() <= 24);
 
 impl Default for Transformation {
     #[inline]
@@ -97,7 +96,7 @@ impl Transformation {
         key: char,
         effect_on: char,
         result: char,
-        target: Option<u8>,
+        target: Option<u16>,
         effect: u8,
         effect_type: EffectType,
         is_upper_case: bool,
@@ -111,7 +110,7 @@ impl Transformation {
 
     /// Creates a new transformation from a [`Rule`].
     #[inline]
-    pub const fn from_rule(rule: Rule, target: Option<u8>, is_upper_case: bool) -> Self {
+    pub const fn from_rule(rule: Rule, target: Option<u16>, is_upper_case: bool) -> Self {
         Self::new(
             rule.key,
             rule.effect_on,
@@ -125,19 +124,19 @@ impl Transformation {
 
     /// Returns the target transformation index, if any.
     #[inline]
-    pub const fn target(&self) -> Option<u8> {
+    pub const fn target(&self) -> Option<u16> {
         if self.target_idx == TARGET_NONE { None } else { Some(self.target_idx) }
     }
 
     /// Returns the raw target index (`0xFF` for None).
     #[inline]
-    pub const fn target_raw(&self) -> u8 {
+    pub const fn target_raw(&self) -> u16 {
         self.target_idx
     }
 
     /// Sets or clears the target transformation index.
     #[inline]
-    pub fn set_target(&mut self, target: Option<u8>) {
+    pub fn set_target(&mut self, target: Option<u16>) {
         self.target_idx = target.unwrap_or(TARGET_NONE);
     }
 
@@ -161,40 +160,43 @@ impl Transformation {
     }
 }
 
-/// A stack-allocated buffer for transformations to avoid heap allocations in the hot path.
-///
-/// This structure uses a fixed-size array and is extremely fast for frequent updates.
-/// Slots are [`MaybeUninit`]: constructing a stack is free (no zero-fill of the
-/// whole array on every slow-path keystroke — 512 B at [`MAX_ACTIVE_TRANS`] 32),
-/// and only the `len` used slots are ever read.
-#[derive(Clone, Copy)]
+/// A stack of transformations with a fixed inline fast path and dynamic spill.
+#[derive(Clone)]
 pub struct TransformationStack {
-    pub(crate) data: [MaybeUninit<Transformation>; MAX_ACTIVE_TRANS],
-    pub(crate) len: usize,
+    inline: [Transformation; MAX_ACTIVE_TRANS],
+    len: usize,
+    heap: Option<Vec<Transformation>>,
 }
 
 impl TransformationStack {
     /// Creates a new, empty transformation stack.
-    pub const fn new() -> Self {
-        Self { data: [const { MaybeUninit::uninit() }; MAX_ACTIVE_TRANS], len: 0 }
+    pub fn new() -> Self {
+        Self { inline: [Transformation::default(); MAX_ACTIVE_TRANS], len: 0, heap: None }
     }
 
     /// Pushes a new transformation onto the stack.
-    /// Does nothing if the stack is full.
     pub fn push(&mut self, t: Transformation) {
-        debug_assert!(
-            self.len < MAX_ACTIVE_TRANS,
-            "TransformationStack overflow: max {MAX_ACTIVE_TRANS} reached"
-        );
-        if self.len < MAX_ACTIVE_TRANS {
-            self.data[self.len].write(t);
+        if let Some(heap) = &mut self.heap {
+            heap.push(t);
+            self.len = heap.len();
+        } else if self.len < MAX_ACTIVE_TRANS {
+            self.inline[self.len] = t;
             self.len += 1;
+        } else {
+            let mut heap = Vec::with_capacity(MAX_ACTIVE_TRANS * 2);
+            heap.extend_from_slice(&self.inline[..self.len]);
+            heap.push(t);
+            self.len = heap.len();
+            self.heap = Some(heap);
         }
     }
 
     /// Clears all transformations from the stack.
-    pub const fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.len = 0;
+        if let Some(heap) = &mut self.heap {
+            heap.clear();
+        }
     }
 
     /// Returns the number of transformations currently in the stack.
@@ -208,29 +210,50 @@ impl TransformationStack {
     }
 
     /// Returns a slice containing all transformations in the stack.
-    pub const fn as_slice(&self) -> &[Transformation] {
-        // SAFETY: slots `[..len]` are initialized by `push`/`extend_from_slice`.
-        unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast::<Transformation>(), self.len) }
+    pub fn as_slice(&self) -> &[Transformation] {
+        match &self.heap {
+            Some(heap) => &heap[..self.len],
+            None => &self.inline[..self.len],
+        }
     }
 
     /// Returns a mutable slice containing all transformations in the stack.
-    pub const fn as_mut_slice(&mut self) -> &mut [Transformation] {
-        // SAFETY: slots `[..len]` are initialized by `push`/`extend_from_slice`.
-        unsafe {
-            std::slice::from_raw_parts_mut(
-                self.data.as_mut_ptr().cast::<Transformation>(),
-                self.len,
-            )
+    pub fn as_mut_slice(&mut self) -> &mut [Transformation] {
+        match &mut self.heap {
+            Some(heap) => &mut heap[..self.len],
+            None => &mut self.inline[..self.len],
         }
     }
 
     /// Appends a slice of transformations to the stack.
     pub fn extend_from_slice(&mut self, other: &[Transformation]) {
-        let to_copy = other.len().min(MAX_ACTIVE_TRANS - self.len);
-        for (slot, &t) in self.data[self.len..self.len + to_copy].iter_mut().zip(other) {
-            slot.write(t);
+        if other.is_empty() {
+            return;
         }
-        self.len += to_copy;
+        if self.heap.is_none() && self.len + other.len() <= MAX_ACTIVE_TRANS {
+            self.inline[self.len..self.len + other.len()].copy_from_slice(other);
+            self.len += other.len();
+            return;
+        }
+        if self.heap.is_none() {
+            let mut heap = Vec::with_capacity((self.len + other.len()).max(MAX_ACTIVE_TRANS * 2));
+            heap.extend_from_slice(&self.inline[..self.len]);
+            self.heap = Some(heap);
+        }
+        if let Some(heap) = &mut self.heap {
+            heap.extend_from_slice(other);
+            self.len = heap.len();
+        }
+    }
+
+    /// Shortens the stack to `new_len`.
+    pub fn truncate(&mut self, new_len: usize) {
+        if new_len < self.len {
+            self.len = new_len;
+            if let Some(heap) = &mut self.heap {
+                heap.truncate(new_len);
+            }
+        }
     }
 
     /// Drains transformations from a starting index into another stack.
@@ -238,7 +261,7 @@ impl TransformationStack {
         target.clear();
         if start < self.len {
             target.extend_from_slice(&self.as_slice()[start..]);
-            self.len = start;
+            self.truncate(start);
         }
     }
 }

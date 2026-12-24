@@ -1,6 +1,6 @@
 //! Functions for converting a sequence of transformations into a final string.
 
-use crate::engine::{MAX_ACTIVE_TRANS, Transformation};
+use crate::engine::Transformation;
 use crate::input_method::{EffectType, Mark};
 use crate::mode::OutputOptions;
 use crate::phonetics::{add_mark_to_char, add_tone_to_char, lower, upper};
@@ -104,11 +104,6 @@ fn write_canvas_slice<S: CanvasSink>(
     }
 
     let len = composition.len();
-    debug_assert!(len <= MAX_ACTIVE_TRANS, "composition too long for stack canvas: {len}");
-    if len > MAX_ACTIVE_TRANS {
-        return;
-    }
-
     // Loop-invariant options, hoisted so the loops below contain no
     // per-character option tests.
     let raw = options.contains(OutputOptions::RAW);
@@ -120,34 +115,29 @@ fn write_canvas_slice<S: CanvasSink>(
     // first transform targeting `t`, `tail_effect[t]` the last one appended,
     // `next_effect` links them oldest-first. Forward links always point to a
     // later insertion, so cycles are impossible by construction.
-    const NO_EFFECT: u8 = 0xFF;
-    let mut next_effect = [NO_EFFECT; MAX_ACTIVE_TRANS];
-    let mut head_effect = [NO_EFFECT; MAX_ACTIVE_TRANS];
-    let mut tail_effect = [NO_EFFECT; MAX_ACTIVE_TRANS];
-    let mut appending_idxs = [0u8; MAX_ACTIVE_TRANS];
-    let mut appending_len = 0usize;
+    const NO_EFFECT: usize = usize::MAX;
+    let mut next_effect = vec![NO_EFFECT; len];
+    let mut head_effect = vec![NO_EFFECT; len];
+    let mut tail_effect = vec![NO_EFFECT; len];
+    let mut appending_idxs = Vec::with_capacity(len);
 
     for (idx, trans) in composition.iter().enumerate() {
         if (raw || trans.effect_type == EffectType::Appending) && trans.key != '\0' {
-            // Dead-guard removed: `len <= MAX_ACTIVE_TRANS` above bounds
-            // `appending_len` to the array size.
-            appending_idxs[appending_len] = idx as u8;
-            appending_len += 1;
+            appending_idxs.push(idx);
         } else if let Some(target) = trans.target()
             && (target as usize) < len
         {
             let t = target as usize;
             if head_effect[t] == NO_EFFECT {
-                head_effect[t] = idx as u8;
+                head_effect[t] = idx;
             } else {
-                next_effect[tail_effect[t] as usize] = idx as u8;
+                next_effect[tail_effect[t]] = idx;
             }
-            tail_effect[t] = idx as u8;
+            tail_effect[t] = idx;
         }
     }
 
-    for &abs_u8 in appending_idxs.iter().take(appending_len) {
-        let abs_idx = abs_u8 as usize;
+    for &abs_idx in &appending_idxs {
         let appending_trans = &composition[abs_idx];
 
         let mut chr: char;
@@ -160,8 +150,8 @@ fn write_canvas_slice<S: CanvasSink>(
             // no reverse pass. Bounded defensively (unreachable by construction).
             let mut curr = head_effect[abs_idx];
             let mut guard = 0usize;
-            while curr != NO_EFFECT && guard < MAX_ACTIVE_TRANS {
-                let t = &composition[curr as usize];
+            while curr != NO_EFFECT && guard < len {
+                let t = &composition[curr];
 
                 match t.effect_type {
                     EffectType::MarkTransformation => {
@@ -176,13 +166,10 @@ fn write_canvas_slice<S: CanvasSink>(
                     }
                     _ => {}
                 }
-                curr = next_effect[curr as usize];
+                curr = next_effect[curr];
                 guard += 1;
             }
-            debug_assert!(
-                curr == NO_EFFECT,
-                "flattener: effect chain exceeded MAX_ACTIVE_TRANS — possible cycle"
-            );
+            debug_assert!(curr == NO_EFFECT, "flattener: effect chain cycle");
         }
 
         if tone_less {
@@ -230,7 +217,7 @@ pub(crate) fn first_canvas_char_in_suffix(
     } else {
         let mut c = appending_trans.effect_on;
         for trans in &composition[start..] {
-            if trans.target() != Some(target_abs_idx as u8) {
+            if trans.target() != Some(target_abs_idx as u16) {
                 continue;
             }
             match trans.effect_type {

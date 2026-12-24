@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The transformation stack and the engine active composition are dynamically sized now. The
+  inline 32-slot fast path still serves ordinary words without heap allocation, while longer
+  compositions spill into a `Vec` and are no longer split at the old 32-slot boundary. Long
+  words keep one composition through Backspace and undo; the `EditDelta::committed` /
+  `Engine::just_committed()` API remains available but is no longer raised for length alone.
 - `process_key_edit` reuses the preedit buffer, removing one allocation per engine. Buffered
   undo snapshots now copy only the active transformations instead of all 32 slots.
 - Parsing tone-key definitions no longer allocates a temporary vector per tone rule. Building

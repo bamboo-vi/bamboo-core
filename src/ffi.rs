@@ -781,16 +781,12 @@ mod tests {
 
         // SAFETY: `engine` was verified non-null and valid.
         unsafe {
-            for i in 0..32 {
+            for i in 0..64 {
                 let preedit = bamboo_engine_process_key_mode(engine, 'b' as u32, 1);
                 assert!(!preedit.is_null());
                 bamboo_free_string(preedit);
                 assert_eq!(bamboo_engine_just_committed(engine), 0, "key {}", i + 1);
             }
-            let preedit = bamboo_engine_process_key_mode(engine, 'b' as u32, 1);
-            assert!(!preedit.is_null());
-            bamboo_free_string(preedit);
-            assert_eq!(bamboo_engine_just_committed(engine), 1, "key 33 finishes the word");
 
             // Null engine safety check (should report no boundary).
             assert_eq!(bamboo_engine_just_committed(ptr::null()), 0);

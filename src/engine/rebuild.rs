@@ -1,5 +1,5 @@
 use super::Engine;
-use crate::engine::state::{MAX_ACTIVE_TRANS, Transformation, TransformationStack};
+use crate::engine::state::{Transformation, TransformationStack};
 use crate::input_method::EffectType;
 use crate::mode::OutputOptions;
 use crate::phonetics::{
@@ -76,10 +76,7 @@ fn build_word(word: &str, std_style: bool, out: &mut TransformationStack) -> boo
         if mark != 0 {
             root = add_mark_to_char(root, 0);
         }
-        if out.len() + 1 + usize::from(mark != 0) > MAX_ACTIVE_TRANS {
-            return false;
-        }
-        let idx = out.len() as u8;
+        let idx = out.len() as u16;
         out.push(Transformation::new(
             root,
             root,
@@ -105,9 +102,6 @@ fn build_word(word: &str, std_style: bool, out: &mut TransformationStack) -> boo
     if tone != 0
         && let Some(target) = crate::syllable::tone_target(out.as_slice(), std_style)
     {
-        if out.len() >= MAX_ACTIVE_TRANS {
-            return false;
-        }
         out.push(Transformation::new(
             '\0',
             '\0',

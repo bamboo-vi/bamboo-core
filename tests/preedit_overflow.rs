@@ -33,18 +33,16 @@ fn vietnamese_raw_run_past_window_loses_no_keys() {
 }
 
 #[test]
-fn backspace_after_overflow_cannot_cross_silent_commit() {
+fn undo_crosses_the_old_slot_window() {
     let keys = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mut e = type_str(keys, Mode::Vietnamese);
     assert_eq!(e.get_processed_str(OutputOptions::FULL_TEXT), keys);
     e.undo_last_key();
     assert_eq!(e.get_processed_str(OutputOptions::FULL_TEXT), &keys[..39]);
-    // Undo drains the post-overflow keys but must stop at the silent commit:
-    // committed text is not backspace-undoable (contract of `commit()`).
     for _ in 0..keys.len() {
         e.undo_last_key();
     }
-    assert_eq!(e.get_processed_str(OutputOptions::FULL_TEXT), &keys[..32]);
+    assert_eq!(e.get_processed_str(OutputOptions::FULL_TEXT), "");
 }
 
 #[test]
@@ -60,6 +58,5 @@ fn preedit_cache_matches_flatten_after_raw_append_and_edits() {
     v.undo_last_key();
     let full = v.get_processed_str(OutputOptions::FULL_TEXT);
     assert_eq!(full, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    // Preedit = the uncommitted tail after the 32-char silent commit.
-    assert_eq!(v.output_str(), &full[32..]);
+    assert_eq!(v.output_str(), full);
 }

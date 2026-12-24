@@ -109,9 +109,10 @@ that would commit mid-word, or a next key that ends the word) are kept as they a
 
 0.5.x silently reset the composition when the 32-slot transformation buffer filled mid-word;
 delta-based hosts rendered that as deleting dozens of already-committed characters. 0.6.0
-finishes the composition as a word, starts a new one with the current key, and tells the host
-through `EditDelta::committed` / `Engine::just_committed()` (see "Delta Updates for Text
-Editors").
+finished the composition as a word and told the host through `EditDelta::committed` /
+`Engine::just_committed()`. The transformation stack is dynamically sized now: ordinary words
+stay in the inline 32-slot fast path, and longer compositions spill to the heap instead of
+splitting the word. The boundary signal API remains for hosts that still query it.
 
 ### Also fixed in 0.6.0
 
@@ -121,7 +122,7 @@ Editors").
 - **Hybrid engine**: Rule-based transformations + Lazy JIT DFA caching
 - **SWAR / Vectorized matching**: Branchless 8-byte word lookups for transition routing
 - **Parallel batch processing**: Rayon-powered work-stealing for bulk text processing (`parallel` feature)
-- **Zero heap allocation** in core processing path (stack-allocated buffers)
+- **Zero heap allocation** for ordinary words (inline transformation buffers; longer words spill dynamically)
 - **O(1) backspace** via compact 8-byte snapshot stack
 - **O(N) single-pass** spelling validation
 - **FFI** for C/C++ integration and **WASM** bindings
@@ -368,7 +369,7 @@ assert_eq!(engine.get_processed_str(OutputOptions::FULL_TEXT), "Trăng");
 
 ## Performance & Benchmarks
 
-Bamboo Core is architected for zero heap allocations in the interactive typing loop, sub-microsecond keystroke latency, and high CPU cache efficiency via L1 cache line packing and SWAR vector matching. In `v0.6.0`, the `Engine` footprint is 1104 B (hot-first field layout, 32-transformation window, no persisted scratch stacks, lazy DFA arenas, 8-byte snapshots), with an L1-resident working set well under 4 KB per keystroke; DFA states are 64 B single-cache-line (popcount-rank transitions, no key array).
+Bamboo Core is architected for zero heap allocations on the ordinary interactive typing path, sub-microsecond keystroke latency, and high CPU cache efficiency via L1 cache line packing and SWAR vector matching. The transformation stack keeps a 32-slot inline fast path and spills to dynamic storage only for longer compositions; the active buffer, snapshots, and DFA arenas are lazily grown. The hot-first field layout and 64 B single-cache-line DFA states keep the working set cache-friendly.
 
 `0.7.0` compared with `0.6.1` on x86_64 Linux, using the same
 `benches/criterion_bench.rs` scenarios and Fat LTO bench profile. The table reports Criterion

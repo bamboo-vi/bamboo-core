@@ -55,18 +55,13 @@ pub struct EditDelta<'a> {
 pub struct Engine {
     // Hot per-keystroke state first so it shares the first cache lines;
     // cold committed text and lazy boxes live at the tail.
-    /// Stack-allocated buffer for the active composition: touched by every keystroke.
-    active_buffer: [Transformation; MAX_ACTIVE_TRANS],
+    /// Active composition buffer: touched by every keystroke.
+    active_buffer: Vec<Transformation>,
     /// Cached preedit string of the active composition for zero-allocation [`output()`](Self::output).
     cached_output: String,
     active_len: usize,
-    /// Bit `i` = `active_buffer[i].is_upper_case`, maintained incrementally so
-    /// the DFA-hit path and snapshots need no per-key fold. Invariant is
-    /// checked by a `debug_assert` in [`Engine::update_cached_output`], which
-    /// runs on every keystroke in test builds.
-    active_upper_mask: u32,
-    /// Snapshot stack for O(1) backspace — 8-byte metadata per slot, zero heap.
-    snapshots: [Snapshot; MAX_ACTIVE_TRANS],
+    /// Snapshot stack for O(1) backspace.
+    snapshots: Vec<Snapshot>,
     snapshot_len: usize,
     current_state_id: u32,
     english_bypass: bool,
@@ -105,10 +100,6 @@ pub struct Engine {
     /// overflow); read via [`Engine::just_committed`] and
     /// [`EditDelta::committed`], cleared at the start of every key.
     just_committed: bool,
-    /// Lazily-allocated side buffer for snapshots whose composition is not in
-    /// the DFA (English bypass / fallback). Only written when needed.
-    bypass_buffers: Option<Box<[[Transformation; MAX_ACTIVE_TRANS]; MAX_ACTIVE_TRANS]>>,
-
     /// Lazily-initialized scratch engine for `restore_last_word` to avoid repeated `with_config`.
     pub(crate) scratch_engine: Option<Box<Engine>>,
 }
@@ -151,9 +142,8 @@ impl Engine {
             committed_raw: String::new(),
             track_committed_text: true,
             cached_output: String::with_capacity(32),
-            active_buffer: [Transformation::default(); MAX_ACTIVE_TRANS],
+            active_buffer: Vec::with_capacity(MAX_ACTIVE_TRANS),
             active_len: 0,
-            active_upper_mask: 0,
             input_method,
             rules,
             config,
@@ -164,9 +154,8 @@ impl Engine {
             dfa: Arc::new(crate::dfa::Dfa::new()),
             current_state_id: 0,
 
-            snapshots: [Snapshot::default(); MAX_ACTIVE_TRANS],
+            snapshots: Vec::with_capacity(MAX_ACTIVE_TRANS),
             snapshot_len: 0,
-            bypass_buffers: None,
             scratch_engine: None,
             syll_hint: crate::syllable::SyllHint::NONE,
             english_bypass: false,
@@ -185,21 +174,10 @@ impl Engine {
         out.clear();
         out.extend_from_slice(self.active_slice());
         self.active_len = 0;
-        self.active_upper_mask = 0;
     }
 
     #[inline]
     fn update_cached_output(&mut self) {
-        // The incremental mask must mirror the buffer on every keystroke;
-        // this fires in test/debug builds if any mutation site forgets it.
-        debug_assert_eq!(
-            self.active_upper_mask,
-            self.active_slice()
-                .iter()
-                .enumerate()
-                .fold(0u32, |m, (i, t)| { if t.is_upper_case { m | (1u32 << i) } else { m } }),
-            "active_upper_mask out of sync with active_buffer"
-        );
         self.cached_output.clear();
         if self.active_len == 0 {
             return;
@@ -213,7 +191,7 @@ impl Engine {
                 // common path has no uppercase entries, so copy its UTF-8 in
                 // one operation instead of decoding chars and walking the
                 // transformation buffer merely to reproduce the same string.
-                if self.active_upper_mask == 0 {
+                if !self.active_slice().iter().any(|t| t.is_upper_case) {
                     self.cached_output.push_str(flat);
                     return;
                 }
@@ -238,46 +216,47 @@ impl Engine {
     }
 
     pub(crate) fn set_active_from_stack(&mut self, src: &mut TransformationStack) {
-        self.active_len = src.len().min(MAX_ACTIVE_TRANS);
-        self.active_buffer[..self.active_len].copy_from_slice(src.as_slice());
+        self.active_buffer.clear();
+        self.active_buffer.extend_from_slice(src.as_slice());
+        self.active_len = self.active_buffer.len();
         src.clear();
-        // Cold paths only (slow key / restore / rebuild): recompute directly.
-        self.active_upper_mask = self
-            .active_slice()
-            .iter()
-            .enumerate()
-            .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m });
     }
 
     #[inline]
     fn push_snapshot(&mut self) {
-        if self.snapshot_len < MAX_ACTIVE_TRANS {
-            // Empty actives are restored by length alone: skip the buffer copy
-            // at word starts (`state_id == 0`), which used to copy the whole
-            // active buffer on every first key of a word.
-            let needs_buffer =
-                self.english_bypass || (self.active_len > 0 && self.current_state_id == 0);
-            let snap = &mut self.snapshots[self.snapshot_len];
-            snap.state_id = self.current_state_id as u16;
-            snap.active_len = self.active_len as u8;
-            // Pre-key mask, maintained incrementally (no per-key fold).
-            snap.upper_mask = self.active_upper_mask;
-            snap.flags = if self.english_bypass { FLAG_ENGLISH_BYPASS } else { 0 }
-                | if needs_buffer { FLAG_NEEDS_BUFFER } else { 0 };
-            if needs_buffer {
-                // Out-of-line so the 16 KB array temp never inflates the
-                // inlined `push_snapshot` frame on the hot keystroke path.
-                #[inline(never)]
-                fn alloc_bypass_buffers()
-                -> Box<[[Transformation; MAX_ACTIVE_TRANS]; MAX_ACTIVE_TRANS]> {
-                    Box::new([[Transformation::default(); MAX_ACTIVE_TRANS]; MAX_ACTIVE_TRANS])
-                }
-                let bufs = self.bypass_buffers.get_or_insert_with(alloc_bypass_buffers);
-                bufs[self.snapshot_len][..self.active_len]
-                    .copy_from_slice(&self.active_buffer[..self.active_len]);
-            }
-            self.snapshot_len += 1;
+        // Empty actives are restored by length alone: skip the buffer copy
+        // at word starts (`state_id == 0`), which used to copy the whole
+        // active buffer on every first key of a word.
+        let needs_buffer =
+            self.english_bypass || (self.active_len > 0 && self.current_state_id == 0);
+        if self.snapshot_len == self.snapshots.len() {
+            self.snapshots.push(Snapshot::default());
         }
+        let active_upper_mask = if self.active_len <= 128 {
+            self.active_buffer[..self.active_len]
+                .iter()
+                .enumerate()
+                .fold(0u128, |m, (i, t)| if t.is_upper_case { m | (1u128 << i) } else { m })
+        } else {
+            0
+        };
+        let idx = self.snapshot_len;
+        let snap = &mut self.snapshots[idx];
+        snap.upper_mask = active_upper_mask;
+        snap.upper_large.clear();
+        if self.active_len > 128 {
+            snap.upper_large
+                .extend(self.active_buffer[..self.active_len].iter().map(|t| t.is_upper_case));
+        }
+        snap.state_id = self.current_state_id as u16;
+        snap.active_len = self.active_len;
+        snap.flags = if self.english_bypass { FLAG_ENGLISH_BYPASS } else { 0 }
+            | if needs_buffer { FLAG_NEEDS_BUFFER } else { 0 };
+        snap.buffer.clear();
+        if needs_buffer {
+            snap.buffer.extend_from_slice(&self.active_buffer[..self.active_len]);
+        }
+        self.snapshot_len += 1;
     }
 
     #[inline]
@@ -286,41 +265,31 @@ impl Engine {
             return None;
         }
         self.snapshot_len -= 1;
-        let snap = &self.snapshots[self.snapshot_len];
-        self.current_state_id = snap.state_id as u32;
-        self.english_bypass = snap.flags & FLAG_ENGLISH_BYPASS != 0;
-        if snap.state_id != 0 {
-            // Restored from the DFA arena (or a bypass buffer holding exactly
-            // that state's composition): the state identifies the active
-            // composition again, so fast-path lookups are sound.
-            self.dfa_detached = false;
-        } else if snap.active_len == 0 {
-            // Restored to empty: state 0 soundly identifies empty composition.
+        let idx = self.snapshot_len;
+        let state_id = self.snapshots[idx].state_id;
+        let active_len = self.snapshots[idx].active_len;
+        let flags = self.snapshots[idx].flags;
+        self.current_state_id = state_id as u32;
+        self.english_bypass = flags & FLAG_ENGLISH_BYPASS != 0;
+        if state_id != 0 || active_len == 0 {
             self.dfa_detached = false;
         }
-        if snap.flags & FLAG_NEEDS_BUFFER != 0 {
-            if let Some(bufs) = &self.bypass_buffers {
-                let len = snap.active_len as usize;
-                self.active_buffer[..len].copy_from_slice(&bufs[self.snapshot_len][..len]);
-            }
-            self.active_len = snap.active_len as usize;
-        } else if snap.state_id != 0 {
-            // Restore from DFA arena + re-apply case bits.
-            let comp = self.dfa.get_composition(snap.state_id as u32);
-            let len = comp.len().min(MAX_ACTIVE_TRANS);
-            self.active_buffer[..len].copy_from_slice(comp);
-            self.active_len = len;
-            for (i, t) in self.active_buffer[..len].iter_mut().enumerate() {
-                t.is_upper_case = (snap.upper_mask >> i) & 1 != 0;
-            }
+        self.active_buffer.clear();
+        if flags & FLAG_NEEDS_BUFFER != 0 {
+            let buffer = &self.snapshots[idx].buffer;
+            self.active_buffer.extend_from_slice(buffer);
+            self.active_len = active_len;
+        } else if state_id != 0 {
+            let comp = self.dfa.get_composition(state_id as u32);
+            self.active_buffer.extend_from_slice(comp);
+            self.active_len = active_len.min(self.active_buffer.len());
         } else {
-            self.active_len = snap.active_len as usize;
+            self.active_len = active_len;
         }
-        self.active_upper_mask = self
-            .active_slice()
-            .iter()
-            .enumerate()
-            .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m });
+        for i in 0..self.active_len {
+            let upper = self.snapshots[idx].upper_at(i);
+            self.active_buffer[i].is_upper_case = upper;
+        }
         Some(())
     }
 
@@ -343,21 +312,22 @@ impl Engine {
         }
         self.config = config;
         // Preserve undo compositions before dropping the old DFA.
-        for i in 0..self.snapshot_len {
-            let snap = &mut self.snapshots[i];
+        for snap in &mut self.snapshots {
             if snap.state_id != 0 && snap.flags & FLAG_NEEDS_BUFFER == 0 {
-                let buffers = self.bypass_buffers.get_or_insert_with(|| {
-                    Box::new([[Transformation::default(); MAX_ACTIVE_TRANS]; MAX_ACTIVE_TRANS])
-                });
                 let comp = self.dfa.get_composition(snap.state_id as u32);
-                let len = (snap.active_len as usize).min(comp.len());
-                buffers[i][..len].copy_from_slice(&comp[..len]);
-                for (j, t) in buffers[i][..len].iter_mut().enumerate() {
-                    t.is_upper_case = (snap.upper_mask >> j) & 1 != 0;
+                let len = snap.active_len.min(comp.len());
+                snap.buffer.clear();
+                snap.buffer.extend_from_slice(&comp[..len]);
+                let upper: Vec<bool> = (0..len).map(|j| snap.upper_at(j)).collect();
+                for (j, t) in snap.buffer.iter_mut().enumerate() {
+                    t.is_upper_case = upper[j];
                 }
                 snap.flags |= FLAG_NEEDS_BUFFER;
             }
             snap.state_id = 0;
+        }
+        if self.snapshot_len > self.snapshots.len() {
+            self.snapshot_len = self.snapshots.len();
         }
         // Cached transitions were computed with the old settings.
         self.dfa = Arc::new(crate::dfa::Dfa::new());
@@ -398,12 +368,10 @@ impl Engine {
     fn adopt(&mut self, replay: Engine) {
         self.active_buffer = replay.active_buffer;
         self.active_len = replay.active_len;
-        self.active_upper_mask = replay.active_upper_mask;
         self.cached_output = replay.cached_output;
         self.current_state_id = replay.current_state_id;
         self.snapshots = replay.snapshots;
         self.snapshot_len = replay.snapshot_len;
-        self.bypass_buffers = replay.bypass_buffers;
         self.english_bypass = replay.english_bypass;
         self.dfa_detached = replay.dfa_detached;
         self.syll_hint = replay.syll_hint;
@@ -556,8 +524,6 @@ impl Engine {
 
         // `syllable` is empty only at the start of a word.
         let bracket = self.bracket_vowel(lower_key, composition.is_empty());
-        // Stack-bounded: indices below truncate into `u8` targets.
-        debug_assert!(composition.len() <= MAX_ACTIVE_TRANS);
         if let Some(vowel) = bracket
             && trans_buf.is_empty()
             && let Some(last) = composition.as_slice().last()
@@ -570,7 +536,7 @@ impl Engine {
                 '\0',
                 '\0',
                 '\0',
-                Some((composition.len() - 1) as u8),
+                Some((composition.len() - 1) as u16),
                 Mark::Raw as u8,
                 EffectType::MarkTransformation,
                 false,
@@ -658,8 +624,7 @@ impl Engine {
         composition: &TransformationStack,
         trans_buf: &mut TransformationStack,
     ) {
-        let combined_len = composition.len() + trans_buf.len();
-        if combined_len > MAX_ACTIVE_TRANS || self.input_method.super_keys.is_empty() {
+        if self.input_method.super_keys.is_empty() {
             return;
         }
         let mut tmp_data = TransformationStack::new();
@@ -703,8 +668,6 @@ impl Engine {
         key: char,
         is_upper_case: bool,
     ) -> (bool, bool, bool) {
-        // Stack-bounded: target indices below truncate into `u8`.
-        debug_assert!(composition.len() <= MAX_ACTIVE_TRANS);
         let (syllable_abs_start, hint) = crate::syllable::last_syllable_start(
             composition.as_slice(),
             self.syll_hint,
@@ -718,7 +681,7 @@ impl Engine {
         if offset != 0 {
             for t in scratch.as_mut_slice().iter_mut() {
                 if let Some(target) = t.target() {
-                    t.set_target(Some(target.saturating_sub(offset as u8)));
+                    t.set_target(Some(target.saturating_sub(offset as u16)));
                 }
             }
         }
@@ -729,7 +692,7 @@ impl Engine {
         if offset != 0 {
             for t in scratch.as_mut_slice().iter_mut() {
                 if let Some(target) = t.target() {
-                    t.set_target(Some(target + offset as u8));
+                    t.set_target(Some(target + offset as u16));
                 }
             }
         }
@@ -1097,25 +1060,15 @@ impl Engine {
             self.commit_word_break(cased);
             return;
         }
-        if self.active_len >= MAX_ACTIVE_TRANS {
-            // Forced word boundary: no room for one more raw slot. Signal it
-            // so hosts commit the preedit instead of reading the shrink as a
-            // mass deletion (issue #41).
-            self.commit_active();
-            self.just_committed = true;
-        }
         if mode != Mode::English && self.active_len > 0 {
             self.push_snapshot();
         }
         if mode == Mode::English {
             self.replayable = false;
         }
-        if is_upper_case {
-            self.active_upper_mask |= 1u32 << self.active_len;
-        }
-        self.active_buffer[self.active_len] =
-            crate::syllable::new_appending_trans(lower_key, is_upper_case);
-        self.active_len += 1;
+        self.active_buffer.truncate(self.active_len);
+        self.active_buffer.push(crate::syllable::new_appending_trans(lower_key, is_upper_case));
+        self.active_len = self.active_buffer.len();
         // Pure append: the preedit grows by exactly one cased char.
         // Any `commit_active()` above already cleared `cached_output`.
         self.cached_output.push(if is_upper_case { upper(lower_key) } else { lower_key });
@@ -1147,31 +1100,25 @@ impl Engine {
         }
         self.push_snapshot();
         let prev_len = self.active_len;
-        // Pre-key mask, maintained incrementally (no per-key fold).
-        let prev_upper = self.active_upper_mask;
+        let mut prev_upper = [false; MAX_ACTIVE_TRANS];
+        for (i, t) in self.active_slice().iter().enumerate().take(MAX_ACTIVE_TRANS) {
+            prev_upper[i] = t.is_upper_case;
+        }
 
         self.current_state_id = next_state_id;
         let comp = self.dfa.get_composition(next_state_id);
-        self.active_len = comp.len().min(MAX_ACTIVE_TRANS);
-        self.active_buffer[..self.active_len].copy_from_slice(comp);
-
-        if prev_upper != 0 {
-            for i in 0..prev_len.min(self.active_len) {
-                self.active_buffer[i].is_upper_case = (prev_upper >> i) & 1 != 0;
-            }
-        }
-        // Maintain the mask with bit ops: keep shared prefix bits, set the
-        // new tail when the fresh key is uppercase.
+        self.active_buffer.clear();
+        self.active_buffer.extend_from_slice(comp);
+        self.active_len = self.active_buffer.len();
         let shared = prev_len.min(self.active_len);
-        let keep = if shared >= 32 { u32::MAX } else { (1u32 << shared) - 1 };
-        let mut new_mask = prev_upper & keep;
+        for i in 0..shared {
+            self.active_buffer[i].is_upper_case = prev_upper[i];
+        }
         if is_upper_case && prev_len <= self.active_len {
-            for (k, t) in self.active_buffer[prev_len..self.active_len].iter_mut().enumerate() {
+            for t in self.active_buffer[prev_len..self.active_len].iter_mut() {
                 t.is_upper_case = true;
-                new_mask |= 1u32 << (prev_len + k);
             }
         }
-        self.active_upper_mask = new_mask;
         true
     }
 
@@ -1186,7 +1133,6 @@ impl Engine {
         // one-char word.
         self.cached_output.clear();
         self.snapshot_len = 0;
-        self.active_upper_mask = 0;
         self.english_bypass = false;
         self.replayable = true;
         self.dfa_detached = false;
@@ -1235,10 +1181,8 @@ impl Engine {
                 return;
             }
             let raw_comp = crate::syllable::break_composition_slice(work.as_slice());
-            let raw_len =
-                work.as_slice().iter().filter(|t| t.key != '\0').count().min(MAX_ACTIVE_TRANS);
             work.clear();
-            work.extend_from_slice(&raw_comp[..raw_len]);
+            work.extend_from_slice(&raw_comp);
             self.english_bypass = true;
         }
     }
@@ -1261,7 +1205,7 @@ impl Engine {
             // Canonical (lowercase) lookup: the map stores lowercase-canonical
             // compositions, so work carrying uppercase bits would miss an
             // existing state on a raw `find_state`.
-            let mut lower = *work;
+            let mut lower = work.clone();
             for t in lower.as_mut_slice() {
                 t.is_upper_case = false;
             }
@@ -1315,20 +1259,9 @@ impl Engine {
     }
 
     fn push_active(&mut self, trans: Transformation) {
-        if self.active_len >= MAX_ACTIVE_TRANS {
-            // Buffer full: finish the composition as a signaled word boundary
-            // to make room (issue #41).
-            self.commit_active();
-            self.just_committed = true;
-            // commit_active clears the snapshot stack; keep the key pushed
-            // below undoable within the new word.
-            self.push_snapshot();
-        }
-        if trans.is_upper_case {
-            self.active_upper_mask |= 1u32 << self.active_len;
-        }
-        self.active_buffer[self.active_len] = trans;
-        self.active_len += 1;
+        self.active_buffer.truncate(self.active_len);
+        self.active_buffer.push(trans);
+        self.active_len = self.active_buffer.len();
         self.current_state_id = self.dfa.find_state(self.active_slice()).unwrap_or(0);
     }
 
@@ -1365,8 +1298,8 @@ impl Engine {
             );
         }
         self.cached_output.clear();
+        self.active_buffer.clear();
         self.active_len = 0;
-        self.active_upper_mask = 0;
         self.current_state_id = 0;
         self.snapshot_len = 0;
         self.english_bypass = false;
@@ -1596,7 +1529,7 @@ impl Engine {
         let mut write = 0;
         for read in 0..self.active_len {
             let t = self.active_buffer[read];
-            if read == l || t.target() == Some(l as u8) {
+            if read == l || t.target() == Some(l as u16) {
                 continue;
             }
             if write != read {
@@ -1624,12 +1557,7 @@ impl Engine {
         if self.english_bypass && self.is_valid_prefix() {
             self.english_bypass = false;
         }
-        // Compaction shifts case bits: recompute directly (cold path).
-        self.active_upper_mask = self
-            .active_slice()
-            .iter()
-            .enumerate()
-            .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m });
+        self.active_buffer.truncate(self.active_len);
         self.update_cached_output();
         self.resync_prev_preedit();
     }
@@ -1639,8 +1567,8 @@ impl Engine {
         self.committed_text.clear();
         self.committed_raw.clear();
         self.cached_output.clear();
+        self.active_buffer.clear();
         self.active_len = 0;
-        self.active_upper_mask = 0;
         self.prev_preedit.clear();
 
         self.current_state_id = 0;
@@ -1726,8 +1654,8 @@ impl Engine {
 
     /// Returns true if the lazy snapshot bypass buffer (4 KiB) has been allocated.
     #[must_use]
-    pub const fn bypass_allocated(&self) -> bool {
-        self.bypass_buffers.is_some()
+    pub fn bypass_allocated(&self) -> bool {
+        self.snapshots.iter().any(|s| s.flags & FLAG_NEEDS_BUFFER != 0)
     }
 
     /// Returns the number of active transformations in the current syllable.

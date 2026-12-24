@@ -209,12 +209,12 @@ fn restore_after_rebuild_drops_tone_and_marks_from_keys() {
 }
 
 #[test]
-fn word_too_long_for_composition_stays_text() {
+fn long_word_stays_active_without_a_fixed_window() {
     let text = "xin internationalizationinternationalization";
     let mut e = engine(InputMethod::telex());
     e.rebuild_from_text(text);
     assert_eq!(full_text(&e), text);
-    assert_eq!(e.output(), "");
+    assert_eq!(e.output(), "internationalizationinternationalization");
     assert_eq!(e.get_processed_str(OutputOptions::RAW | OutputOptions::FULL_TEXT), text);
 }
 

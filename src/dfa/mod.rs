@@ -408,8 +408,8 @@ impl Dfa {
             | ((t.effect_on as u128) << 32)
             | ((t.result as u128) << 64)
             | ((t.target_raw() as u128) << 96)
-            | ((t.effect as u128) << 104)
-            | ((t.effect_type as u128) << 112)
+            | ((t.effect as u128) << 112)
+            | ((t.effect_type as u128) << 120)
     }
 
     /// Checks whether `composition` equals the stored composition of `state_id`,
