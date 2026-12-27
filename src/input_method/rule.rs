@@ -18,6 +18,20 @@ pub enum Tone {
     Dot = 5,
 }
 
+impl Tone {
+    /// Decodes an effect byte; values outside `1..=5` are `Tone::None`.
+    pub(crate) const fn tone_from_u8(effect: u8) -> Tone {
+        match effect {
+            1 => Tone::Grave,
+            2 => Tone::Acute,
+            3 => Tone::Hook,
+            4 => Tone::Tilde,
+            5 => Tone::Dot,
+            _ => Tone::None,
+        }
+    }
+}
+
 /// Represents a Vietnamese diacritic mark (marks that change the vowel/consonant).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,14 +110,7 @@ impl Rule {
 
     /// Retrieves the effect value as a [`Tone`].
     pub const fn get_tone(&self) -> Tone {
-        match self.effect {
-            1 => Tone::Grave,
-            2 => Tone::Acute,
-            3 => Tone::Hook,
-            4 => Tone::Tilde,
-            5 => Tone::Dot,
-            _ => Tone::None,
-        }
+        Tone::tone_from_u8(self.effect)
     }
 
     /// Retrieves the effect value as a [`Mark`].
@@ -115,6 +122,32 @@ impl Rule {
             4 => Mark::Dash,
             5 => Mark::Raw,
             _ => Mark::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Transformation;
+
+    #[test]
+    fn tone_decoding_agrees_for_every_byte() {
+        let expected = [Tone::None, Tone::Grave, Tone::Acute, Tone::Hook, Tone::Tilde, Tone::Dot];
+        for effect in 0..=u8::MAX {
+            let rule = Rule { effect, ..Rule::default() };
+            let trans = Transformation::new(
+                'a',
+                'a',
+                'a',
+                None,
+                effect,
+                EffectType::ToneTransformation,
+                false,
+            );
+            let want = expected.get(effect as usize).copied().unwrap_or(Tone::None);
+            assert_eq!(rule.get_tone(), want, "rule effect {effect}");
+            assert_eq!(trans.tone(), want, "transformation effect {effect}");
         }
     }
 }

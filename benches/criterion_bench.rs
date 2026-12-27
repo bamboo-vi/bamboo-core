@@ -84,6 +84,16 @@ fn bench_delta(c: &mut Criterion) {
 
 fn bench_backspace(c: &mut Criterion) {
     let mut group = c.benchmark_group("backspace");
+    group.bench_function("buffered_snapshot", |b| {
+        let mut e = fresh_engine();
+        b.iter(|| {
+            e.reset();
+            e.process_str("Hello", Mode::English);
+            e.process_key('n', Mode::Vietnamese);
+            e.undo_last_key();
+            black_box(e.output_str());
+        });
+    });
     group.bench_function("undo_last_key_x1", |b| {
         let mut e = warm_engine("tieengs");
         b.iter(|| {
@@ -201,8 +211,25 @@ fn bench_charset(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_rule_index(c: &mut Criterion) {
+    use bamboo_core::{EngineRules, InputMethod};
+    let mut group = c.benchmark_group("rule_index");
+    let telex = InputMethod::telex();
+    group.bench_function("telex", |b| b.iter(|| EngineRules::from_input_method(black_box(&telex))));
+    for count in [4u32, 128] {
+        let entries =
+            (0..count).rev().map(|i| (char::from_u32(0x4e00 + i).unwrap().to_string(), "DauSac"));
+        let im = InputMethod::from_definition("Custom", entries);
+        group.bench_function(BenchmarkId::new("unicode", count), |b| {
+            b.iter(|| EngineRules::from_input_method(black_box(&im)))
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_rule_index,
     bench_dfa_hit,
     bench_dfa_miss_slow,
     bench_output,

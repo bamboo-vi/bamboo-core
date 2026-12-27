@@ -44,6 +44,29 @@ fn single_tone_key_from_custom_keymap() {
 }
 
 #[test]
+fn unicode_tone_key_upper_and_lower() {
+    let im = InputMethod::from_definition("Custom", [("ơ", "DauSac"), ("s", "DauSac")]);
+    assert_eq!(type_word(im.clone(), "aơ"), "á");
+    assert_eq!(type_word(im.clone(), "aƠ"), "á");
+    assert_eq!(type_word(im.clone(), "Aơ"), "Á");
+    assert_eq!(type_word(im, "as"), "á");
+}
+
+#[test]
+fn unicode_tone_key_overflow_retries() {
+    let im = InputMethod::from_definition("Custom", [("ơ", "DauSac")]);
+    let mut engine = Engine::new(im);
+    engine.process_key('a', Mode::Vietnamese);
+    let mut committed = false;
+    for _ in 0..40 {
+        engine.process_key('ơ', Mode::Vietnamese);
+        committed |= engine.just_committed();
+    }
+    assert!(committed, "repeated tone keys overflow the transformation buffer");
+    assert!(!engine.output_str().is_empty());
+}
+
+#[test]
 fn owned_strings_are_accepted() {
     let pairs = vec![("q".to_string(), "DauSac".to_string()), ("d".to_string(), "D_Đ".to_string())];
     let im = InputMethod::from_definition("Custom", pairs);

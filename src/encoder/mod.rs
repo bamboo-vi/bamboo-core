@@ -195,7 +195,11 @@ fn encode_viqr<'a>(charset_def: &CharsetDefinition, input: &'a str) -> Cow<'a, s
         let escape =
             char == '\\' || (char.is_ascii_punctuation() && joins_viqr_code(prev_code, char));
         if found.is_some() || escape {
-            let out = output.get_or_insert_with(|| input[..i].to_string());
+            let out = output.get_or_insert_with(|| {
+                let mut out = String::with_capacity(input.len());
+                out.push_str(&input[..i]);
+                out
+            });
             if escape {
                 out.push('\\');
             }

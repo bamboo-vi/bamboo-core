@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use crate::config::Config;
 use crate::input_method::{EffectType, InputMethod, Mark, Rule};
 use crate::mode::{Mode, OutputOptions};
-use crate::phonetics::{is_upper, lower, upper};
+use crate::phonetics::{lower, upper};
 
 pub mod rebuild;
 pub mod restore;
@@ -45,6 +45,16 @@ pub struct EditDelta<'a> {
     /// this flush the host would render the shrinking preedit as a mass
     /// deletion of already-committed text.
     pub committed: bool,
+}
+
+/// The last committed word's transformations, kept for
+/// [`Engine::reopen_last_committed`]. Allocated once per engine, then reused.
+#[derive(Debug, Clone)]
+struct LastCommitted {
+    buffer: [Transformation; MAX_ACTIVE_TRANS],
+    state_id: u32,
+    english_bypass: bool,
+    replayable: bool,
 }
 
 /// The main stateful processor of the Vietnamese Input Method Engine.
@@ -100,7 +110,23 @@ pub struct Engine {
     /// Keys behind `committed_text`, so `RAW | FULL_TEXT` can cover committed words.
     committed_raw: String,
     prev_preedit: String,
-    delta_buf: String,
+    /// Transformations of the last committed word, kept so a host backspacing
+    /// across the commit can reopen it by its original keys instead of
+    /// rebuilding it from the shown letters. Boxed (allocated at construction,
+    /// before any key is processed) so the inline footprint stays where it
+    /// was and the stash itself never allocates on commit.
+    // shortcut: snapshots are not stashed, so keystroke-undo right after a
+    // reopen is a no-op (like after `rebuild_from_text`); stash them too if a
+    // host needs undo there.
+    last_committed: Box<LastCommitted>,
+    last_committed_len: usize,
+    /// Byte offsets in `committed_text`/`committed_raw` where the stashed
+    /// word starts. While the stash is valid the history is only appended
+    /// to (reset/rebuild/tracking/config/DFA changes invalidate it), so
+    /// reopen can truncate straight back to these offsets.
+    last_committed_text_start: usize,
+    last_committed_raw_start: usize,
+
     /// Set while processing a key that forced a word boundary (buffer
     /// overflow); read via [`Engine::just_committed`] and
     /// [`EditDelta::committed`], cleared at the start of every key.
@@ -111,6 +137,15 @@ pub struct Engine {
 
     /// Lazily-initialized scratch engine for `restore_last_word` to avoid repeated `with_config`.
     pub(crate) scratch_engine: Option<Box<Engine>>,
+}
+
+/// Bit `i` = `active[i].is_upper_case`, rebuilt from the slice.
+#[inline]
+fn upper_mask_of(active: &[Transformation]) -> u32 {
+    active
+        .iter()
+        .enumerate()
+        .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m })
 }
 
 impl Engine {
@@ -159,7 +194,7 @@ impl Engine {
             config,
 
             prev_preedit: String::with_capacity(32),
-            delta_buf: String::with_capacity(32),
+
             just_committed: false,
             dfa: Arc::new(crate::dfa::Dfa::new()),
             current_state_id: 0,
@@ -173,6 +208,15 @@ impl Engine {
             replay_pending: false,
             replayable: true,
             dfa_detached: false,
+            last_committed: Box::new(LastCommitted {
+                buffer: [Transformation::default(); MAX_ACTIVE_TRANS],
+                state_id: 0,
+                english_bypass: false,
+                replayable: true,
+            }),
+            last_committed_len: 0,
+            last_committed_text_start: 0,
+            last_committed_raw_start: 0,
         }
     }
 
@@ -194,10 +238,7 @@ impl Engine {
         // this fires in test/debug builds if any mutation site forgets it.
         debug_assert_eq!(
             self.active_upper_mask,
-            self.active_slice()
-                .iter()
-                .enumerate()
-                .fold(0u32, |m, (i, t)| { if t.is_upper_case { m | (1u32 << i) } else { m } }),
+            upper_mask_of(self.active_slice()),
             "active_upper_mask out of sync with active_buffer"
         );
         self.cached_output.clear();
@@ -242,11 +283,7 @@ impl Engine {
         self.active_buffer[..self.active_len].copy_from_slice(src.as_slice());
         src.clear();
         // Cold paths only (slow key / restore / rebuild): recompute directly.
-        self.active_upper_mask = self
-            .active_slice()
-            .iter()
-            .enumerate()
-            .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m });
+        self.active_upper_mask = upper_mask_of(self.active_slice());
     }
 
     #[inline]
@@ -273,7 +310,8 @@ impl Engine {
                     Box::new([[Transformation::default(); MAX_ACTIVE_TRANS]; MAX_ACTIVE_TRANS])
                 }
                 let bufs = self.bypass_buffers.get_or_insert_with(alloc_bypass_buffers);
-                bufs[self.snapshot_len] = self.active_buffer;
+                bufs[self.snapshot_len][..self.active_len]
+                    .copy_from_slice(&self.active_buffer[..self.active_len]);
             }
             self.snapshot_len += 1;
         }
@@ -299,7 +337,8 @@ impl Engine {
         }
         if snap.flags & FLAG_NEEDS_BUFFER != 0 {
             if let Some(bufs) = &self.bypass_buffers {
-                self.active_buffer = bufs[self.snapshot_len];
+                let len = snap.active_len as usize;
+                self.active_buffer[..len].copy_from_slice(&bufs[self.snapshot_len][..len]);
             }
             self.active_len = snap.active_len as usize;
         } else if snap.state_id != 0 {
@@ -314,11 +353,9 @@ impl Engine {
         } else {
             self.active_len = snap.active_len as usize;
         }
-        self.active_upper_mask = self
-            .active_slice()
-            .iter()
-            .enumerate()
-            .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m });
+        // The snapshot stored the mask of exactly this buffer (the DFA
+        // branch above re-applies it per transformation).
+        self.active_upper_mask = snap.upper_mask;
         Some(())
     }
 
@@ -358,6 +395,7 @@ impl Engine {
             snap.state_id = 0;
         }
         // Cached transitions were computed with the old settings.
+        self.last_committed_len = 0;
         self.dfa = Arc::new(crate::dfa::Dfa::new());
         self.current_state_id = 0;
         self.dfa_detached = false;
@@ -408,6 +446,8 @@ impl Engine {
         self.dfa = replay.dfa;
         self.replayable = replay.replayable;
         self.just_committed = replay.just_committed;
+        // The stashed state id belongs to the DFA this swap discards.
+        self.last_committed_len = 0;
     }
 
     /// Re-types the active keys after a config change, so hint, bypass and undo state all come
@@ -434,6 +474,9 @@ impl Engine {
             return;
         }
         self.track_committed_text = enabled;
+        // The stash belongs to the previous tracking regime: its offsets
+        // (and, when disabling, the history they point into) do not survive.
+        self.last_committed_len = 0;
         if !enabled {
             self.committed_text = String::new();
             self.committed_raw = String::new();
@@ -467,6 +510,7 @@ impl Engine {
         // Snapshot state IDs refer to the discarded DFA — restoring them would
         // read foreign compositions (or panic) in the replacement.
         self.snapshot_len = 0;
+        self.last_committed_len = 0;
     }
 
     /// `lower_key` must already be lowercased (callers hold it); the extra
@@ -514,13 +558,20 @@ impl Engine {
     }
 
     fn is_input_method_key(&self, lower_key: char) -> bool {
-        (lower_key.is_ascii() && self.rules.ascii_effect_keys[lower_key as usize])
-            || self.rules.non_ascii_effect_keys.binary_search(&lower_key).is_ok()
+        // The non-ASCII lists hold only non-ASCII keys by construction.
+        if lower_key.is_ascii() {
+            self.rules.ascii_effect_keys[lower_key as usize]
+        } else {
+            self.rules.non_ascii_effect_keys.binary_search(&lower_key).is_ok()
+        }
     }
 
     fn is_tone_key(&self, lower_key: char) -> bool {
-        (lower_key.is_ascii() && self.rules.ascii_tone_keys[lower_key as usize])
-            || self.rules.non_ascii_tone_keys.binary_search(&lower_key).is_ok()
+        if lower_key.is_ascii() {
+            self.rules.ascii_tone_keys[lower_key as usize]
+        } else {
+            self.rules.non_ascii_tone_keys.binary_search(&lower_key).is_ok()
+        }
     }
 
     fn can_process_key_raw(&self, lower_key: char) -> bool {
@@ -536,10 +587,9 @@ impl Engine {
     fn generate_transformations(
         &self,
         composition: &mut TransformationStack,
-        key: char,
+        lower_key: char,
         is_upper_case: bool,
     ) -> (bool, bool, bool) {
-        let lower_key = lower(key);
         let rules = self.get_applicable_rules(lower_key);
         let mut trans_buf = TransformationStack::new();
 
@@ -698,7 +748,7 @@ impl Engine {
         &mut self,
         composition: &mut TransformationStack,
         scratch: &mut TransformationStack,
-        key: char,
+        lower_key: char,
         is_upper_case: bool,
     ) -> (bool, bool, bool) {
         // Stack-bounded: target indices below truncate into `u8`.
@@ -722,7 +772,7 @@ impl Engine {
         }
 
         let (has_undo, refused_effect_key, inner_overflow) =
-            self.generate_transformations(scratch, key, is_upper_case);
+            self.generate_transformations(scratch, lower_key, is_upper_case);
 
         if offset != 0 {
             for t in scratch.as_mut_slice().iter_mut() {
@@ -850,9 +900,7 @@ impl Engine {
             // Forced word boundary: the engine committed the whole previous
             // preedit, so the host flushes it and this edit is relative to an
             // empty preedit.
-            self.delta_buf.clear();
-            self.delta_buf.push_str(&self.cached_output);
-            std::mem::swap(&mut self.prev_preedit, &mut self.delta_buf);
+            self.resync_prev_preedit();
             let insert = self.prev_preedit.as_str();
             return EditDelta { delete_chars: 0, delete_bytes: 0, insert, committed: true };
         }
@@ -865,9 +913,7 @@ impl Engine {
         let backspace_count = self.prev_preedit[lcp_bytes..].chars().count();
         let backspaces_bytes = prev_bytes.saturating_sub(lcp_bytes);
 
-        self.delta_buf.clear();
-        self.delta_buf.push_str(&self.cached_output);
-        std::mem::swap(&mut self.prev_preedit, &mut self.delta_buf);
+        self.resync_prev_preedit();
         let inserted_suffix = &self.prev_preedit[lcp_bytes..];
         EditDelta {
             delete_chars: backspace_count,
@@ -960,7 +1006,7 @@ impl Engine {
     /// went through the raw-append path, which maintains it incrementally).
     fn process_key_internal(&mut self, key: char, mode: Mode) -> bool {
         let lower_key = lower(key);
-        let is_upper_case = is_upper(key);
+        let is_upper_case = lower_key != key;
 
         // English mode or English bypass active: skip all Vietnamese processing.
         // Direct buffer append — no DFA lookup, snapshot saved for backspace.
@@ -1331,7 +1377,8 @@ impl Engine {
         }
         self.active_buffer[self.active_len] = trans;
         self.active_len += 1;
-        self.current_state_id = self.dfa.find_state(self.active_slice()).unwrap_or(0);
+        // No DFA lookup: the only caller (handle_word_break_key) resets
+        // current_state_id to 0 immediately after this returns.
     }
 
     /// Clears the active syllable buffer and appends it to the committed text.
@@ -1346,6 +1393,47 @@ impl Engine {
         self.resync_prev_preedit();
     }
 
+    /// Reopens the last committed word as the active composition, built from
+    /// its original keystrokes, for a host backspacing across the commit.
+    ///
+    /// [`rebuild_from_text`](Self::rebuild_from_text) can only rebuild from the
+    /// shown letters, which cannot always type on the same way (the word alone
+    /// does not say which keys gave it). This restores the transformations as
+    /// committed and drops the word (and any break keys committed after it)
+    /// from the retained full text.
+    ///
+    /// One-shot: returns `false` without changing anything when the active
+    /// composition is not empty, when nothing was committed since the last
+    /// reset/rebuild/config change/DFA replacement/tracking toggle, or when
+    /// the word was already reopened.
+    /// Keystroke snapshots are not restored, so
+    /// [`undo_last_key`](Self::undo_last_key) right after a reopen is a no-op,
+    /// like after a rebuild; grapheme deletion
+    /// ([`remove_last_output_char`](Self::remove_last_output_char)) works.
+    pub fn reopen_last_committed(&mut self) -> bool {
+        if self.active_len > 0 || self.last_committed_len == 0 {
+            return false;
+        }
+        let len = self.last_committed_len;
+        self.active_buffer[..len].copy_from_slice(&self.last_committed.buffer[..len]);
+        self.active_len = len;
+        self.active_upper_mask = upper_mask_of(self.active_slice());
+        self.current_state_id = self.last_committed.state_id;
+        self.english_bypass = self.last_committed.english_bypass;
+        self.replayable = self.last_committed.replayable;
+        self.snapshot_len = 0;
+        self.syll_hint = crate::syllable::SyllHint::NONE;
+        self.dfa_detached = self.current_state_id == 0;
+        if self.track_committed_text {
+            self.committed_text.truncate(self.last_committed_text_start);
+            self.committed_raw.truncate(self.last_committed_raw_start);
+        }
+        self.last_committed_len = 0;
+        self.update_cached_output();
+        self.resync_prev_preedit();
+        true
+    }
+
     /// Commits the active buffer without touching the delta bookkeeping.
     ///
     /// Key processing owes one [`EditDelta`] per key, so commits performed
@@ -1355,17 +1443,24 @@ impl Engine {
         if self.active_len == 0 {
             return;
         }
+        self.last_committed_text_start = self.committed_text.len();
+        self.last_committed_raw_start = self.committed_raw.len();
         if self.track_committed_text {
-            crate::flattener::append_flatten_slice(
-                &self.active_buffer[..self.active_len],
-                OutputOptions::NONE,
-                &mut self.committed_text,
-            );
+            // cached_output is the NONE flatten of the active buffer at every
+            // commit_active call site (maintained after each key, and
+            // incrementally on the raw-append path), so append it directly.
+            self.committed_text.push_str(&self.cached_output);
             crate::flattener::append_raw_keys(
                 &self.active_buffer[..self.active_len],
                 &mut self.committed_raw,
             );
         }
+        self.last_committed.buffer[..self.active_len]
+            .copy_from_slice(&self.active_buffer[..self.active_len]);
+        self.last_committed.state_id = self.current_state_id;
+        self.last_committed.english_bypass = self.english_bypass;
+        self.last_committed.replayable = self.replayable;
+        self.last_committed_len = self.active_len;
         self.cached_output.clear();
         self.active_len = 0;
         self.active_upper_mask = 0;
@@ -1440,7 +1535,28 @@ impl Engine {
             if active.is_empty() && char_options.is_empty() {
                 return Cow::Borrowed(committed);
             }
-            let mut result = String::with_capacity(committed.len() + self.cached_output.len());
+            if options.is_empty() && committed.is_empty() {
+                // Nothing committed yet (first word, or tracking off): the
+                // full text is exactly the active composition.
+                return Cow::Borrowed(&self.cached_output);
+            }
+            if options == OutputOptions::LOWER_CASE
+                && committed.is_empty()
+                && self.current_state_id != 0
+                && !self.dfa.get_flat_cached(self.current_state_id).is_empty()
+            {
+                // Same DFA lowercase borrow as the non-FULL_TEXT path.
+                return Cow::Borrowed(self.dfa.get_flat_cached(self.current_state_id));
+            }
+            // append_flatten_slice reserves 4 bytes per transformation; size
+            // the result by that bound up front so it allocates once. The
+            // NONE arm below appends cached_output directly and needs none.
+            let active_cap = if options == OutputOptions::NONE {
+                self.cached_output.len()
+            } else {
+                active.len() * 4
+            };
+            let mut result = String::with_capacity(committed.len() + active_cap);
             crate::flattener::append_text_with_options(committed, char_options, &mut result);
             if options == OutputOptions::NONE {
                 result.push_str(&self.cached_output);
@@ -1627,11 +1743,7 @@ impl Engine {
             self.english_bypass = false;
         }
         // Compaction shifts case bits: recompute directly (cold path).
-        self.active_upper_mask = self
-            .active_slice()
-            .iter()
-            .enumerate()
-            .fold(0u32, |m, (i, t)| if t.is_upper_case { m | (1u32 << i) } else { m });
+        self.active_upper_mask = upper_mask_of(self.active_slice());
         self.update_cached_output();
         self.resync_prev_preedit();
     }
@@ -1644,7 +1756,7 @@ impl Engine {
         self.active_len = 0;
         self.active_upper_mask = 0;
         self.prev_preedit.clear();
-        self.delta_buf.clear();
+
         self.current_state_id = 0;
         self.snapshot_len = 0;
         self.english_bypass = false;
@@ -1652,6 +1764,8 @@ impl Engine {
         self.replayable = true;
         self.dfa_detached = false;
         self.just_committed = false;
+        // The stashed DFA state id and committed offsets die with this state.
+        self.last_committed_len = 0;
     }
 
     /// Returns the number of DFA states currently cached.

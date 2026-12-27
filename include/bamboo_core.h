@@ -115,6 +115,9 @@ void bamboo_engine_undo_last_key(BambooEngine *engine, int32_t tone_refresh);
 void bamboo_engine_remove_last_output_char(BambooEngine *engine);
 void bamboo_engine_restore_last_word(BambooEngine *engine, int32_t form);
 void bamboo_engine_rebuild_from_text(BambooEngine *engine, const char *text);
+/* Returns 1 when the last committed word was reopened as the active
+   composition from its original keystrokes, 0 when nothing can be reopened. */
+int32_t bamboo_engine_reopen_last_committed(BambooEngine *engine);
 
 #ifdef __cplusplus
 }
