@@ -104,6 +104,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn non_ascii_key_lists_exclude_ascii() {
+        let im = InputMethod {
+            keys: vec!['s', 'ơ', 'İ'],
+            tone_keys: vec!['S', 'Ơ', 'İ'],
+            ..InputMethod::default()
+        };
+        let rules = EngineRules::from_input_method(&im);
+
+        assert_eq!(&*rules.non_ascii_effect_keys, &['İ', 'ơ']);
+        assert_eq!(&*rules.non_ascii_tone_keys, &['ơ']);
+        assert!(rules.ascii_effect_keys['s' as usize]);
+        assert!(rules.ascii_tone_keys['s' as usize]);
+        assert!(rules.ascii_tone_keys['i' as usize]);
+    }
+
+    #[test]
     fn unicode_ranges_are_searchable_and_preserve_rule_priority() {
         let mut im = InputMethod::default();
         for (key, effect) in [('ơ', 1), ('a', 2), ('đ', 3), ('Ơ', 4)] {

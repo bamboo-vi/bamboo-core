@@ -303,6 +303,12 @@ fn append_rules(rules: &mut Vec<Rule>, key: char, line: &str) {
 
 /// Parses rules that don't involve tone transformations.
 pub(crate) fn parse_toneless_rules(key: char, line: &str) -> Vec<Rule> {
+    // A leading `_` leaves the DSL's left side empty, so it can never parse:
+    // skip lowercasing the whole line and read the appending rule as is.
+    if line.starts_with('_') {
+        return get_appending_rule(key, line).into_iter().collect();
+    }
+
     let lower = line.to_lowercase();
 
     if let Some((effective_ons, results, rest)) = parse_dsl(&lower) {
@@ -410,24 +416,19 @@ fn get_appending_rule(key: char, value: &str) -> Option<Rule> {
     let start = if value.starts_with("__") { 2 } else { 1 };
     let tail = value.get(start..)?;
 
-    let mut letters = Vec::new();
-    for ch in tail.chars() {
-        if ch.is_alphabetic() {
-            letters.push(ch);
-        } else {
-            break;
-        }
-    }
-
-    let first = *letters.first()?;
+    // Only the first letter and the two appended ones are used; stop at the
+    // first non-alphabetic character like the collecting loop did.
+    let mut chars = tail.chars();
+    let first = chars.next().filter(|c| c.is_alphabetic())?;
 
     let mut appended = ['\0'; 2];
     let mut appended_len = 0u8;
-    for &ch in letters.iter().skip(1) {
-        if (appended_len as usize) < appended.len() {
-            appended[appended_len as usize] = ch;
-            appended_len += 1;
+    for ch in chars.take(2) {
+        if !ch.is_alphabetic() {
+            break;
         }
+        appended[appended_len as usize] = ch;
+        appended_len += 1;
     }
 
     Some(Rule {
@@ -603,6 +604,41 @@ mod tests {
         let im_vni = InputMethod::from_preset(InputMethodPreset::Vni);
         assert_eq!(im_vni.name(), "VNI");
         assert!(!im_vni.rules.is_empty());
+    }
+
+    #[test]
+    fn underscore_definition_keeps_case_and_skips_dsl() {
+        // A leading `_` cannot be the DSL (its left side is empty), so the
+        // case of the original line reaches the appending rule.
+        let rule = parse_toneless_rules('q', "__ƯƠXYZ").pop().unwrap();
+        assert_eq!(rule.effect_on, 'Ư');
+        assert_eq!(rule.result, 'Ư');
+        assert_eq!(rule.appended, ['Ơ', 'X']);
+        assert_eq!(rule.appended_len, 2);
+
+        let plain = parse_toneless_rules('q', "_A").pop().unwrap();
+        assert_eq!(plain.result, 'A');
+
+        // The normal DSL path still lowercases.
+        let rules = parse_toneless_rules('q', "A_Â");
+        assert!(rules.iter().any(|r| r.result == 'â' || r.effect_on == 'â'));
+    }
+
+    #[test]
+    fn appending_rule_reads_at_most_three_letters() {
+        let rule = get_appending_rule('q', "__ăươXYZ").unwrap();
+        assert_eq!(rule.effect_on, 'ă');
+        assert_eq!(rule.result, 'ă');
+        assert_eq!(rule.appended, ['ư', 'ơ']);
+        assert_eq!(rule.appended_len, 2);
+
+        let stopped = get_appending_rule('q', "_a1bc").unwrap();
+        assert_eq!(stopped.result, 'a');
+        assert_eq!(stopped.appended_len, 0);
+
+        assert!(get_appending_rule('q', "_1ab").is_none());
+        assert!(get_appending_rule('q', "_").is_none());
+        assert!(get_appending_rule('q', "a").is_none());
     }
 
     #[test]

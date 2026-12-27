@@ -150,14 +150,7 @@ impl Transformation {
     /// Retrieves the effect value as a [`Tone`].
     #[inline]
     pub const fn tone(&self) -> Tone {
-        match self.effect {
-            1 => Tone::Grave,
-            2 => Tone::Acute,
-            3 => Tone::Hook,
-            4 => Tone::Tilde,
-            5 => Tone::Dot,
-            _ => Tone::None,
-        }
+        Tone::tone_from_u8(self.effect)
     }
 }
 

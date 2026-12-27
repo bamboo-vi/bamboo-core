@@ -8,9 +8,10 @@ use crate::phonetics::{add_mark_to_char, add_tone_to_char, lower, upper};
 /// Converts a slice of transformations into a string based on the provided options.
 pub(crate) fn flatten_slice(composition: &[Transformation], options: OutputOptions) -> String {
     // Exact upper bound in O(1): each transformation emits at most one char
-    // (at most 4 UTF-8 bytes), replacing the estimate pre-pass.
+    // (at most 4 UTF-8 bytes), replacing the estimate pre-pass. The helper's
+    // reserve below is then a no-op.
     let mut out = String::with_capacity(composition.len() * 4);
-    write_canvas_slice(composition, options, &mut out);
+    append_flatten_slice(composition, options, &mut out);
     out
 }
 
@@ -22,6 +23,10 @@ pub(crate) fn append_flatten_slice(
     out: &mut String,
 ) {
     out.reserve(composition.len() * 4);
+    if options == OutputOptions::RAW && composition.len() <= MAX_ACTIVE_TRANS {
+        append_raw_keys(composition, out);
+        return;
+    }
     write_canvas_slice(composition, options, out);
 }
 
@@ -299,6 +304,55 @@ mod tests {
             Transformation::new('s', '\0', '\0', Some(0), 2, EffectType::ToneTransformation, false);
         let comp = vec![o, hat, acute];
         assert_eq!(flatten_slice(&comp, OutputOptions::NONE), "ố");
+    }
+
+    #[test]
+    fn flatten_slice_raw_matches_canvas_literals() {
+        let comp = vec![
+            Transformation::new('o', 'o', 'o', None, 0, EffectType::Appending, false),
+            Transformation::new('o', 'o', 'ô', Some(0), 1, EffectType::MarkTransformation, false),
+            Transformation::new('s', '\0', '\0', Some(0), 2, EffectType::ToneTransformation, false),
+            Transformation::new(
+                '\0',
+                '\0',
+                '\0',
+                Some(0),
+                2,
+                EffectType::ToneTransformation,
+                false,
+            ),
+            Transformation::new('x', 'x', 'x', None, 0, EffectType::Appending, true),
+        ];
+        assert_eq!(flatten_slice(&comp, OutputOptions::RAW), "oosX");
+        assert_eq!(flatten_slice(&comp, OutputOptions::RAW | OutputOptions::LOWER_CASE), "oosx");
+    }
+
+    #[test]
+    fn append_flatten_raw_matches_canvas_literals() {
+        // RAW exact: every non-NUL key in order, upper-cased where flagged.
+        let comp = vec![
+            Transformation::new('o', 'o', 'o', None, 0, EffectType::Appending, false),
+            Transformation::new('o', 'o', 'ô', Some(0), 1, EffectType::MarkTransformation, false),
+            Transformation::new('s', '\0', '\0', Some(0), 2, EffectType::ToneTransformation, false),
+            Transformation::new(
+                '\0',
+                '\0',
+                '\0',
+                Some(0),
+                2,
+                EffectType::ToneTransformation,
+                false,
+            ),
+            Transformation::new('x', 'x', 'x', None, 0, EffectType::Appending, true),
+            Transformation::new('a', 'a', 'á', Some(4), 2, EffectType::ToneTransformation, true),
+        ];
+        let mut out = String::from(">");
+        append_flatten_slice(&comp, OutputOptions::RAW, &mut out);
+        assert_eq!(out, ">oosXA");
+        // RAW combined with a transforming option keeps the canvas path.
+        let mut lowered = String::new();
+        append_flatten_slice(&comp, OutputOptions::RAW | OutputOptions::LOWER_CASE, &mut lowered);
+        assert_eq!(lowered, "oosxa");
     }
 
     #[test]

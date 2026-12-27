@@ -51,6 +51,89 @@ fn raw_full_text_with_empty_active_borrows() {
 }
 
 #[test]
+fn full_text_without_history_borrows_cached_output() {
+    // No committed history yet: FULL_TEXT is just the active word, borrowed.
+    let e = typed("tieengs");
+    assert!(matches!(e.get_processed_str_cow(OutputOptions::FULL_TEXT), Cow::Borrowed("tiếng")));
+    assert!(matches!(
+        e.get_processed_str_cow(OutputOptions::FULL_TEXT | OutputOptions::PUNCTUATION_MODE),
+        Cow::Borrowed("tiếng")
+    ));
+    // The owned convenience API still returns the full string.
+    assert_eq!(e.get_processed_str(OutputOptions::FULL_TEXT), "tiếng");
+
+    let mut untracked = Engine::new(InputMethod::telex());
+    untracked.set_full_text_tracking(false);
+    untracked.process_str("tieengs", Mode::Vietnamese);
+    assert!(matches!(
+        untracked.get_processed_str_cow(OutputOptions::FULL_TEXT),
+        Cow::Borrowed("tiếng")
+    ));
+}
+
+#[test]
+fn full_text_without_history_still_transforms_for_other_options() {
+    let e = typed("tieengs");
+    // RAW and transforming options keep their existing owned path.
+    assert!(matches!(e.get_processed_str_cow(RAW_FULL), Cow::Owned(_)));
+    assert_eq!(e.get_processed_str(RAW_FULL), "tieengs");
+    let toneless = OutputOptions::FULL_TEXT | OutputOptions::TONE_LESS;
+    assert!(matches!(e.get_processed_str_cow(toneless), Cow::Owned(_)));
+    assert_eq!(e.get_processed_str(toneless), "tiêng");
+}
+
+#[test]
+fn full_lower_without_history_borrows_dfa_lowercase() {
+    // Warm the DFA entry for the word, then type it again with no history.
+    let mut e = Engine::new(InputMethod::telex());
+    e.process_str("HIEEUR", Mode::Vietnamese);
+    e.reset();
+    e.process_str("HIEEUR", Mode::Vietnamese);
+    let full_lower = OutputOptions::FULL_TEXT | OutputOptions::LOWER_CASE;
+    assert!(matches!(e.get_processed_str_cow(full_lower), Cow::Borrowed("hiểu")));
+    assert_eq!(e.get_processed_str(full_lower), "hiểu");
+
+    // Tracking off still has no history: same borrow.
+    let mut untracked = Engine::new(InputMethod::telex());
+    untracked.set_full_text_tracking(false);
+    untracked.process_str("HIEEUR", Mode::Vietnamese);
+    untracked.reset();
+    untracked.process_str("HIEEUR", Mode::Vietnamese);
+    assert!(matches!(untracked.get_processed_str_cow(full_lower), Cow::Borrowed("hiểu")));
+}
+
+#[test]
+fn full_lower_without_dfa_cache_still_owned_and_correct() {
+    // English-mode text has no DFA lowercase cache (state 0): owned path.
+    let mut e = Engine::new(InputMethod::telex());
+    e.process_str("Hello", Mode::English);
+    let full_lower = OutputOptions::FULL_TEXT | OutputOptions::LOWER_CASE;
+    assert!(matches!(e.get_processed_str_cow(full_lower), Cow::Owned(_)));
+    assert_eq!(e.get_processed_str(full_lower), "hello");
+}
+
+#[test]
+fn raw_full_text_keeps_transform_keys_and_case() {
+    let mut vni = Engine::new(InputMethod::vni());
+    vni.process_str("xin tie61ng", Mode::Vietnamese);
+    assert_eq!(vni.get_processed_str(OutputOptions::FULL_TEXT), "xin tiếng");
+    assert_eq!(vni.get_processed_str(RAW_FULL), "xin tie61ng");
+
+    let upper = typed("Ddaays HIEEUR");
+    assert_eq!(upper.get_processed_str(RAW_FULL), "Ddaays HIEEUR");
+}
+
+#[test]
+fn transformed_full_text_with_active_word() {
+    let e = typed("xin tieengs");
+    let full = OutputOptions::FULL_TEXT;
+    assert_eq!(e.get_processed_str(full | OutputOptions::LOWER_CASE), "xin tiếng");
+    assert_eq!(e.get_processed_str(full | OutputOptions::TONE_LESS), "xin tiêng");
+    assert_eq!(e.get_processed_str(full | OutputOptions::MARK_LESS), "xin tieng");
+    assert_eq!(e.get_processed_str(RAW_FULL | OutputOptions::LOWER_CASE), "xin tieengs");
+}
+
+#[test]
 fn explicit_commit_and_english_mode_keep_raw_text() {
     let mut e = typed("vieetj");
     e.commit();
