@@ -679,6 +679,21 @@ pub unsafe extern "C" fn bamboo_engine_rebuild_from_text(
     e.rebuild_from_text(&text);
 }
 
+/// Reopens the last committed word as the active composition, built from its
+/// original keystrokes (see [`Engine::reopen_last_committed`]).
+///
+/// Returns 1 when a word was reopened, 0 when there is nothing to reopen
+/// (active composition not empty, or no word committed since the last
+/// reset/rebuild/config change/DFA replacement/tracking toggle).
+///
+/// # Safety
+/// - `engine` must be null or a valid pointer to a `BambooEngine` instance.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bamboo_engine_reopen_last_committed(engine: *mut BambooEngine) -> i32 {
+    // SAFETY: null is checked; a non-null pointer must be a live engine.
+    i32::from(unsafe { engine.as_mut() }.is_some_and(|e| e.reopen_last_committed()))
+}
+
 /// Instance-based variant of [`bamboo_process_key_buf`].
 ///
 /// # Safety
@@ -842,6 +857,25 @@ mod tests {
             bamboo_engine_rebuild_from_text(engine, ptr::null());
             assert_eq!((*engine).output(), "");
             bamboo_engine_rebuild_from_text(ptr::null_mut(), text.as_ptr());
+
+            bamboo_engine_free(engine);
+        }
+    }
+
+    #[test]
+    fn test_ffi_reopen_last_committed() {
+        let engine = bamboo_engine_new(0); // Telex
+        assert!(!engine.is_null());
+
+        // SAFETY: `engine` is valid for the duration of the calls.
+        unsafe {
+            assert_eq!(bamboo_engine_reopen_last_committed(ptr::null_mut()), 0);
+            assert_eq!(bamboo_engine_reopen_last_committed(engine), 0, "nothing committed");
+
+            (*engine).process_str("ddaay ", Mode::Vietnamese);
+            assert_eq!(bamboo_engine_reopen_last_committed(engine), 1);
+            assert_eq!((*engine).output(), "đây");
+            assert_eq!(bamboo_engine_reopen_last_committed(engine), 0, "one-shot");
 
             bamboo_engine_free(engine);
         }
