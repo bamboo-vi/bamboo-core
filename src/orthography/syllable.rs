@@ -420,6 +420,24 @@ fn has_valid_tone(composition: &[Transformation], cvc: &Cvc, tone: Tone) -> bool
     !matches!(lc_str, ['c'] | ['k'] | ['p'] | ['t'] | ['c', 'h'])
 }
 
+fn find_tone_rule_target(
+    composition: &[Transformation],
+    rule: &Rule,
+    config: Config,
+    cvc: &Cvc,
+) -> Option<u8> {
+    if !config.free_tone_marking {
+        return find_last_appending_entry(composition)
+            .filter(|(_, last_appending)| is_vowel(last_appending.effect_on))
+            .map(|(idx, _)| idx);
+    }
+    if has_valid_tone(composition, cvc, rule.get_tone()) {
+        find_tone_target(composition, cvc, config.std_tone_style)
+    } else {
+        None
+    }
+}
+
 fn get_last_tone_transformation(composition: &[Transformation]) -> Option<Transformation> {
     composition
         .iter()
@@ -856,19 +874,9 @@ pub(crate) fn find_target_excluding(
             continue;
         }
 
-        let mut target: Option<u8> = None;
-        if config.free_tone_marking {
-            let tone = applicable_rule.get_tone();
-            if has_valid_tone(composition, cvc, tone) {
-                target = find_tone_target(composition, cvc, config.std_tone_style);
-            }
-        } else if let Some((idx, last_appending)) = find_last_appending_entry(composition)
-            && is_vowel(last_appending.effect_on)
-        {
-            target = Some(idx);
-        }
-
-        let Some(t_idx) = target else { continue };
+        let Some(t_idx) = find_tone_rule_target(composition, applicable_rule, config, cvc) else {
+            continue;
+        };
         if Some(t_idx) == exclude_target {
             continue;
         }
@@ -877,6 +885,7 @@ pub(crate) fn find_target_excluding(
             continue;
         }
 
+        let mut target = Some(t_idx);
         if applicable_rule.effect == Tone::None as u8
             && is_free(composition, t_idx as usize, EffectType::ToneTransformation)
             && add_tone_to_char(composition[t_idx as usize].result, 0)
@@ -902,19 +911,9 @@ fn generate_undo_transformations(
 ) {
     for rule in rules {
         if rule.effect_type == EffectType::ToneTransformation {
-            let mut target: Option<u8> = None;
-            if config.free_tone_marking {
-                let tone = rule.get_tone();
-                if has_valid_tone(composition, cvc, tone) {
-                    target = find_tone_target(composition, cvc, config.std_tone_style);
-                }
-            } else if let Some((idx, last_appending)) = find_last_appending_entry(composition)
-                && is_vowel(last_appending.effect_on)
-            {
-                target = Some(idx);
-            }
-
-            let Some(target) = target else { continue };
+            let Some(target) = find_tone_rule_target(composition, rule, config, cvc) else {
+                continue;
+            };
             let undo_rule = Rule {
                 effect_type: EffectType::ToneTransformation,
                 effect: 0,
@@ -975,22 +974,14 @@ pub(crate) fn uho_tail_match_composition(composition: &[Transformation]) -> bool
     // Resolve effect chains in a single O(n) pass: start with appending `result`
     // chars, then overlay mark/tone effects from targeted transforms.
     let mut chars = ['\0'; MAX_ACTIVE_TRANS];
-    let mut is_app = [false; MAX_ACTIVE_TRANS];
-    let mut len = 0;
-    for t in composition {
-        if !t.has_target() && t.effect_type == EffectType::Appending && t.key != '\0' {
-            chars[len] = t.result;
-            is_app[len] = true;
-            len += 1;
-        }
-    }
     // Map: composition index -> slot in chars[] for appending transforms.
     let mut slot_of = [usize::MAX; MAX_ACTIVE_TRANS];
-    let mut slot = 0;
+    let mut len = 0;
     for (ci, t) in composition.iter().enumerate() {
         if !t.has_target() && t.effect_type == EffectType::Appending && t.key != '\0' {
-            slot_of[ci] = slot;
-            slot += 1;
+            chars[len] = t.result;
+            slot_of[ci] = len;
+            len += 1;
         }
     }
     for t in composition {
@@ -1077,6 +1068,10 @@ pub(crate) fn generate_transformations(
             EffectType::MarkTransformation,
             false,
         ));
+    }
+
+    if applicable_rules.is_empty() && out.is_empty() {
+        return;
     }
 
     // Single split per composition revision: threaded through every query
@@ -1301,6 +1296,102 @@ mod tests {
             EffectType::MarkTransformation,
             false,
         )
+    }
+
+    #[test]
+    fn no_rules_skip_cvc_but_keep_raw_cancel() {
+        let config = Config::default();
+        let mut out = TransformationStack::new();
+        let comp = [appending('a'), appending('b')];
+        generate_transformations(&comp, &[], config, 'c', false, &mut out);
+        assert!(out.is_empty());
+
+        let transformed =
+            [Transformation::new('a', 'a', 'á', None, 0, EffectType::Appending, false)];
+        generate_transformations(&transformed, &[], config, 'a', false, &mut out);
+        assert_eq!(out.len(), 1);
+        let raw_cancel = out.as_slice()[0];
+        assert_eq!(raw_cancel.effect_type, EffectType::MarkTransformation);
+        assert_eq!(raw_cancel.effect, Mark::Raw as u8);
+    }
+
+    #[test]
+    fn rules_still_generate_tone_and_undo_transformations() {
+        let tone_rule = Rule {
+            key: 's',
+            effect_type: EffectType::ToneTransformation,
+            effect: 2,
+            ..Rule::default()
+        };
+        let comp = [appending('b'), appending('a')];
+        let mut out = TransformationStack::new();
+        generate_transformations(&comp, &[tone_rule], Config::default(), 's', false, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out.as_slice()[0].effect_type, EffectType::ToneTransformation);
+        assert_eq!(out.as_slice()[0].target(), Some(1));
+
+        let toned = [comp[0], comp[1], out.as_slice()[0]];
+        out.clear();
+        generate_transformations(&toned, &[tone_rule], Config::default(), 's', false, &mut out);
+        assert!(out.as_slice().iter().any(|t| {
+            t.effect_type == EffectType::ToneTransformation
+                && t.effect == 0
+                && t.target() == Some(1)
+        }));
+    }
+
+    #[test]
+    fn tone_target_selection_preserves_free_mode_and_rule_order() {
+        let comp = [appending('b'), appending('a'), appending('t')];
+        let cvc = extract_cvc_trans(&comp);
+        let hook = Rule {
+            key: 'r',
+            effect_type: EffectType::ToneTransformation,
+            effect: Tone::Hook as u8,
+            ..Rule::default()
+        };
+        let acute = Rule {
+            key: 's',
+            effect_type: EffectType::ToneTransformation,
+            effect: Tone::Acute as u8,
+            ..Rule::default()
+        };
+
+        // Closed syllables reject hỏi (hook), then keep searching in rule order.
+        let free_rules = [hook, acute];
+        let (target, chosen) =
+            find_target_excluding(&comp, &free_rules, Config::default(), None, &cvc);
+        assert_eq!(target, Some(1));
+        assert_eq!(chosen, Some(acute));
+
+        // Without free marking, the first rule still wins and targets the last vowel.
+        let fixed_config = Config::builder().free_tone_marking(false).build();
+        let open_comp = [appending('b'), appending('a')];
+        let open_cvc = extract_cvc_trans(&open_comp);
+        let (target, chosen) =
+            find_target_excluding(&open_comp, &free_rules, fixed_config, None, &open_cvc);
+        assert_eq!(target, Some(1));
+        assert_eq!(chosen, Some(hook));
+    }
+
+    #[test]
+    fn tone_undo_uses_shared_target_policy_with_free_marking_off() {
+        let tone_rule = Rule {
+            key: 's',
+            effect_type: EffectType::ToneTransformation,
+            effect: Tone::Acute as u8,
+            ..Rule::default()
+        };
+        let config = Config::builder().free_tone_marking(false).build();
+        let comp = [appending('b'), appending('a')];
+        let toned = [comp[0], comp[1], Transformation::from_rule(tone_rule, Some(1), false)];
+        let mut out = TransformationStack::new();
+        generate_transformations(&toned, &[tone_rule], config, 's', false, &mut out);
+        assert!(out.as_slice().iter().any(|t| {
+            t.effect_type == EffectType::ToneTransformation
+                && t.effect == 0
+                && t.target() == Some(1)
+        }));
     }
 
     /// `Cvc.vo_abs` pins the absolute composition indices of the appending

@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-28
+
+### Added
+
+- `Engine::reopen_last_committed` and `bamboo_engine_reopen_last_committed` restore the last
+  committed word from its original transformations. Keystroke undo history is not restored.
+
+### Fixed
+
+- Custom input methods now find non-ASCII rules regardless of the order in which keys are
+  declared. Rules for the same key still run in declaration order.
+
+### Changed
+
+- `process_key_edit` reuses the preedit buffer, removing one allocation per engine. Buffered
+  undo snapshots now copy only the active transformations instead of all 32 slots.
+- Parsing tone-key definitions no longer allocates a temporary vector per tone rule. Building
+  the Unicode rule index no longer rescans the rule table for each distinct key.
+- VIQR encoding reserves output space on the first character that needs encoding or escaping,
+  reducing reallocations for long inputs. Unchanged input is still borrowed.
+- The parser and composition paths avoid redundant intermediate work, and raw output and
+  committed text reuse existing buffers where possible.
+
 ## [0.7.0] - 2026-12-10
 
 ### Added

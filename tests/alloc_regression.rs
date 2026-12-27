@@ -16,7 +16,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use bamboo_core::{Engine, InputMethodPreset, Mode, OutputOptions};
+use bamboo_core::{Engine, InputMethod, InputMethodPreset, Mode, OutputOptions};
 use serial_test::serial;
 use std::borrow::Cow;
 use std::hint::black_box;
@@ -100,6 +100,76 @@ fn measure_allocs<F: FnOnce()>(f: F) -> (usize, usize) {
     (n, b)
 }
 
+#[test]
+#[serial]
+fn preset_engine_allocation_budget() {
+    let make = || Engine::from_preset(InputMethodPreset::Telex);
+    drop(make()); // Exclude one-time preset initialization.
+    let (n, _) = measure_allocs(|| {
+        black_box(make());
+    });
+    // The reopen stash box is allocated here so the stash itself never allocates on commit.
+    assert!(n <= 8, "preset engine construction used {n} allocations");
+    let mut engine = make();
+    let first = measure_allocs(|| {
+        black_box(engine.process_key_edit('a', Mode::English));
+    });
+    assert_eq!(first, (0, 0), "first ASCII delta should not need scratch allocation");
+}
+
+#[test]
+#[serial]
+fn reopen_stash_allocates_nothing_on_the_key_path() {
+    drop(Engine::from_preset(InputMethodPreset::Telex)); // Exclude preset init.
+    let mut e = Engine::from_preset(InputMethodPreset::Telex);
+    // Warm the DFA JIT without committing, so measured commits isolate the stash.
+    for word in ["ddaay", "tieengs"] {
+        e.process_str(word, Mode::Vietnamese);
+        e.reset();
+    }
+    // Tracking off isolates the stash from committed-history appends.
+    e.set_full_text_tracking(false);
+
+    let first = measure_allocs(|| {
+        e.process_str("ddaay ", Mode::Vietnamese);
+    });
+    assert_eq!(first, (0, 0), "first committing space must not allocate, got {first:?}");
+
+    let second = measure_allocs(|| {
+        e.process_str("tieengs ", Mode::Vietnamese);
+    });
+    assert_eq!(second, (0, 0), "later commits must not allocate, got {second:?}");
+
+    e.reset();
+    let after_reset = measure_allocs(|| {
+        e.process_str("ddaay ", Mode::Vietnamese);
+    });
+    assert_eq!(after_reset, (0, 0), "commit after reset must not allocate, got {after_reset:?}");
+}
+
+#[test]
+#[serial]
+fn underscore_definition_allocation_budget() {
+    // Leading `_` skips lowercasing the whole definition line.
+    drop(InputMethod::from_definition("Custom", [("q", "__ƯƠXYZ")]));
+    let (n, _) = measure_allocs(|| {
+        black_box(InputMethod::from_definition("Custom", [("q", "__ƯƠXYZ")]));
+    });
+    assert!(n <= 4, "underscore definition should allocate boundedly, got {n}");
+}
+
+#[test]
+#[serial]
+fn custom_tone_definition_allocation_budget() {
+    let (n, _) = measure_allocs(|| {
+        black_box(bamboo_core::InputMethod::from_definition(
+            "Custom",
+            [("s", "DauSac"), ("f", "DauHuyen"), ("r", "DauHoi"), ("x", "DauNga")],
+        ));
+    });
+    assert!(n <= 3, "four tone rules should need only the three output vectors, got {n}");
+}
+
 fn warm_telex() -> Engine {
     let mut e = Engine::from_preset(InputMethodPreset::Telex);
     // Pre-warm DFA / strings so later measurements isolate the steady-state hot path.
@@ -118,6 +188,20 @@ fn zero_alloc_output_str() {
         }
     });
     assert_eq!(n, 0, "output_str must be zero-alloc, got {n} allocs");
+}
+
+#[test]
+#[serial]
+fn viqr_encoding_allocates_at_most_once_for_long_input() {
+    let input = "tiếng Việt ".repeat(128);
+    let encoded = bamboo_core::encode_charset(bamboo_core::Charset::Viqr, &input);
+    assert_eq!(encoded, "tie^'ng Vie^.t ".repeat(128));
+
+    let measured = measure_allocs(|| {
+        black_box(bamboo_core::encode_charset(bamboo_core::Charset::Viqr, &input));
+    });
+
+    assert!(measured.0 <= 1, "VIQR encoding should need at most one allocation: {measured:?}");
 }
 
 #[test]
@@ -234,6 +318,75 @@ fn zero_alloc_lowercase_poll_borrowed() {
         }
     });
     assert_eq!(n, 0, "LOWER_CASE poll on a warm word must borrow with zero alloc, got {n}");
+}
+
+#[test]
+#[serial]
+fn zero_alloc_full_text_without_history() {
+    // First word still composing: nothing committed, so FULL_TEXT borrows.
+    let mut e = warm_telex();
+    e.reset();
+    e.process_str("tieengs", Mode::Vietnamese);
+    let (n, _) = measure_allocs(|| {
+        for _ in 0..100 {
+            let cow = e.get_processed_str_cow(OutputOptions::FULL_TEXT);
+            assert!(matches!(cow, Cow::Borrowed(_)));
+            black_box(cow);
+        }
+    });
+    assert_eq!(n, 0, "FULL_TEXT with no history must borrow with zero alloc, got {n}");
+}
+
+#[test]
+#[serial]
+fn zero_alloc_full_lower_without_history() {
+    let mut e = warm_telex();
+    e.reset();
+    e.process_str("HIEEUR", Mode::Vietnamese);
+    e.reset();
+    e.process_str("HIEEUR", Mode::Vietnamese);
+    let full_lower = OutputOptions::FULL_TEXT | OutputOptions::LOWER_CASE;
+    let (n, _) = measure_allocs(|| {
+        for _ in 0..100 {
+            let cow = e.get_processed_str_cow(full_lower);
+            assert!(matches!(cow, Cow::Borrowed(_)));
+            black_box(cow);
+        }
+    });
+    assert_eq!(n, 0, "FULL_TEXT|LOWER_CASE with no history must borrow, got {n}");
+}
+
+#[test]
+#[serial]
+fn raw_full_text_allocates_the_result_once() {
+    // Committed history plus an active word whose raw keys are longer than
+    // its transformed output: sizing the result by the transformed length
+    // forced a second allocation when the raw keys were appended.
+    let mut e = warm_telex();
+    e.reset();
+    e.process_str("xin tieengs", Mode::Vietnamese);
+    let raw_full = OutputOptions::RAW | OutputOptions::FULL_TEXT;
+    let (n, _) = measure_allocs(|| {
+        black_box(e.get_processed_str_cow(raw_full));
+    });
+    assert_eq!(n, 1, "RAW|FULL_TEXT should allocate only the result string, got {n}");
+    assert_eq!(e.get_processed_str(raw_full), "xin tieengs");
+}
+
+#[test]
+#[serial]
+fn transformed_full_text_allocates_the_result_once() {
+    // History plus an active word: sizing by the transformed output let
+    // append_flatten_slice's per-transformation reserve force a second alloc.
+    let mut e = warm_telex();
+    e.reset();
+    e.process_str("xin tieengs", Mode::Vietnamese);
+    let full_lower = OutputOptions::FULL_TEXT | OutputOptions::LOWER_CASE;
+    let (n, _) = measure_allocs(|| {
+        black_box(e.get_processed_str_cow(full_lower));
+    });
+    assert_eq!(n, 1, "FULL_TEXT|LOWER_CASE should allocate only the result, got {n}");
+    assert_eq!(e.get_processed_str(full_lower), "xin tiếng");
 }
 
 #[test]
