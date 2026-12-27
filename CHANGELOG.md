@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-28
+
+### Added
+
+- `Engine::reopen_last_committed` and `bamboo_engine_reopen_last_committed` restore the last
+  committed word from its original transformations. Keystroke undo history is not restored.
+
 ### Fixed
 
 - Custom input methods now find non-ASCII rules regardless of the order in which keys are
@@ -17,6 +24,8 @@ All notable changes to this project will be documented in this file.
   the Unicode rule index no longer rescans the rule table for each distinct key.
 - VIQR encoding reserves output space on the first character that needs encoding or escaping,
   reducing reallocations for long inputs. Unchanged input is still borrowed.
+- The parser and composition paths avoid redundant intermediate work, and raw output and
+  committed text reuse existing buffers where possible.
 
 ## [0.7.0] - 2026-12-10
 
@@ -36,6 +45,9 @@ All notable changes to this project will be documented in this file.
 
 - `dfa_state_count`, `dfa_arena_len`, `dfa_flat_len`, `dfa_states_capacity`, `dfa_arena_capacity`
   and `dfa_flat_capacity` are no longer `const fn`: the cache now sits behind an `Arc`.
+- Dependencies updated: `phf` 0.11.3 → 0.13.1, `rustc-hash` 2.1.3 → 2.1.4, and `wasm-bindgen`
+  0.2.127 → 0.2.130 (with `web-sys`/`js-sys` 0.3.104 → 0.3.107). `Cargo.lock` refreshed across
+  the tree (64 package updates, mostly transitive patch bumps). Dev-only: `uvie` 3.1.6 → 3.1.7.
 
 ## [0.6.1] - 2026-11-26
 

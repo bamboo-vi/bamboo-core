@@ -1,5 +1,5 @@
 //! Overflow behavior past the active-transformation window: keys must never be
-//! dropped and the preedit must not truncate mid-word (see rust-gaps.md case 2).
+//! dropped and the preedit must not truncate mid-word.
 
 use bamboo_core::{Engine, InputMethod, Mode, OutputOptions};
 

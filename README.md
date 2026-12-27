@@ -16,6 +16,14 @@ A high-performance Vietnamese input method engine (IME) core written in Rust, po
 - **Forced word boundary signal**: `EditDelta::committed` / `just_committed()` tell the host when
   the transformation buffer fills mid-word, so no text is lost
 
+## What's new in 0.7.1
+
+`Engine::reopen_last_committed()` restores the most recently committed word from its original
+transformations, so a host can edit it after backspacing across a word boundary. The C equivalent
+is `bamboo_engine_reopen_last_committed`. Reopening requires an empty active composition and
+does not restore keystroke undo history; `remove_last_output_char()` remains available.
+The release also fixes Unicode custom-rule lookup and reduces work in parsing and output paths.
+
 ## What's new in 0.7.0
 
 `Engine` now implements `Clone`. To preview a candidate keystroke, clone the current engine and type on the copy. The original keeps its composition:
@@ -131,14 +139,14 @@ Editors").
 
 ```toml
 [dependencies]
-bamboo-core = "0.7.0"
+bamboo-core = "0.7.1"
 ```
 
 If your Rust `cdylib` should not export the `bamboo_*` C symbols, use this dependency declaration instead:
 
 ```toml
 [dependencies]
-bamboo-core = { version = "0.7.0", default-features = false }
+bamboo-core = { version = "0.7.1", default-features = false }
 ```
 
 Cargo merges dependency features: every dependent must disable the defaults, and none may explicitly enable `ffi`.
@@ -370,37 +378,23 @@ assert_eq!(engine.get_processed_str(OutputOptions::FULL_TEXT), "Trăng");
 
 Bamboo Core is architected for zero heap allocations in the interactive typing loop, sub-microsecond keystroke latency, and high CPU cache efficiency via L1 cache line packing and SWAR vector matching. In `v0.6.0`, the `Engine` footprint is 1104 B (hot-first field layout, 32-transformation window, no persisted scratch stacks, lazy DFA arenas, 8-byte snapshots), with an L1-resident working set well under 4 KB per keystroke; DFA states are 64 B single-cache-line (popcount-rank transitions, no key array).
 
-`0.7.0` compared with `0.6.1` on x86_64 Linux, using the same
-`benches/criterion_bench.rs` scenarios and Fat LTO bench profile. The table reports Criterion
-medians from 100 samples per version; change is calculated from the displayed medians, and a
-negative value means faster in `0.7.0`. The versions were measured in separate runs, not
-interleaved.
+Measured `0.7.0` against the `0.7.1` engine code on x86_64 Linux (AMD Ryzen 7 H 255,
+Rust 1.101.0), using release builds with fat LTO. Each result is the median and range of
+nine samples, alternating versions; warm samples use 50,000 iterations and cold samples 5,000.
+Warm scenarios reuse an engine and reset it each iteration; cold scenarios include creating an
+engine. Both versions ran in the same benchmark executable with shared dependency resolution.
 
-| Scenario | `0.6.1` | `0.7.0` | Change |
+| Scenario | `0.7.0`, ns [range] | `0.7.1`, ns [range] | Median change |
 |---|---:|---:|---:|
-| Warm typing `tieengs` (7 keys, DFA hit) | 96.6 ns | 98.6 ns | +2% |
-| Warm typing `vieetj` (6 keys, DFA hit) | 81.5 ns | 84.4 ns | +4% |
-| Warm typing `nguwowif` (8 keys, DFA hit) | 106.6 ns | 118.5 ns | +11% |
-| Warm typing `dduwowngf` (9 keys, DFA hit) | 127.9 ns | 153.2 ns | +20% |
-| Warm typing `khuyeens` (8 keys, DFA hit) | 130.9 ns | 118.5 ns | **−9%** |
-| Cold word `nghieeng` (8 keys, rule path + JIT) | 7.45 µs | 6.42 µs | **−14%** |
-| Delta API `vieetj` (6 keys, `process_key_edit`) | 167.1 ns | 159.4 ns | **−5%** |
-| Type `tieengs` + one `undo_last_key` | 140.6 ns | 138.6 ns | −1% |
-| English passthrough `getUserNameByIdentifier` | 114.0 ns | 106.8 ns | **−6%** |
-| Sentence (27 chars) | 710 ns | 623 ns | **−12%** |
-| Sentence (62 chars) | 1.642 µs | 1.617 µs | −2% |
-| Output `output_str` | 5.37 ns | 5.34 ns | −1% |
-| Charset encode VIQR | 814 ns | 808 ns | −1% |
-| Charset decode VIQR | 786 ns | 904 ns | +15% |
-| Charset decode VNI | 848 ns | 795 ns | −6% |
+| Warm `tieengs` | 116.0 [114.9–117.0] | 110.7 [110.1–111.2] | −4.5% |
+| Warm `nguwowif` | 131.2 [130.7–131.7] | 126.4 [126.1–126.6] | −3.6% |
+| Warm `hocj rust tieengs vieetj` | 440.5 [439.4–441.4] | 394.7 [394.0–395.2] | −10.4% |
+| Cold `tieengs` | 5,594 [5,560–5,598] | 5,354 [5,313–5,390] | −4.3% |
+| Cold `nghieeng` | 5,429 [5,412–5,477] | 5,047 [5,040–5,084] | −7.0% |
 
-*Both tags were benchmarked on the same AMD Ryzen 7 H 255 machine with Rust 1.98.0 and
-`--warm-up-time 1 --measurement-time 3`. Each Criterion run used 100 samples. Several results
-showed high outlier counts; small differences should be treated as noise. Overall, `0.7.0`
-improves cold-word processing, delta handling, English passthrough, and sentence processing, but
-regresses some DFA-hit words and charset decoding. `output_cow`, backspace x3, commit, sentence
-(62 chars), and other cases not marked statistically significant showed no clear change at the
-configured significance threshold.*
+These microbenchmarks measure complete input strings, not individual keystrokes or all
+workloads. Differences below 5% are inconclusive; allocations and memory were not measured
+in this comparison. Reopening adds a boxed 32-transformation stash per engine.
 
 > **Note for developers:** bench binaries run a fast smoke under `cargo test --all-targets`; the full suites (including multi-minute EXTREME memory profiles) run only under `cargo bench`. Per-keystroke polling loops should prefer `get_processed_str_cow` over `get_processed_str` to borrow cached output instead of allocating.
 
