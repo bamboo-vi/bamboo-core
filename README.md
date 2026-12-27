@@ -15,6 +15,11 @@ A high-performance Vietnamese input method engine (IME) core written in Rust, po
   `Config::extended_finals`
 - **Forced word boundary signal**: `EditDelta::committed` / `just_committed()` tell the host when
   the transformation buffer fills mid-word, so no text is lost
+- **Editing**: undo keystrokes, remove output characters, rebuild from text, or reopen the last
+  committed word
+- **Integration**: Rust, C/C++ and optional WebAssembly bindings; optional parallel batch processing
+- **Legacy charset conversion**: encode and decode Vietnamese text in 16 legacy encodings
+- **Shared DFA cache**: clone an engine to preview input without copying its cache
 
 ## What's new in 0.7.1
 
@@ -24,116 +29,7 @@ is `bamboo_engine_reopen_last_committed`. Reopening requires an empty active com
 does not restore keystroke undo history; `remove_last_output_char()` remains available.
 The release also fixes Unicode custom-rule lookup and reduces work in parsing and output paths.
 
-## What's new in 0.7.0
-
-`Engine` now implements `Clone`. To preview a candidate keystroke, clone the current engine and type on the copy. The original keeps its composition:
-
-```rust
-use bamboo_core::{Engine, InputMethod, Mode};
-
-let mut engine = Engine::new(InputMethod::telex());
-engine.process_key('a', Mode::Vietnamese);
-let mut preview = engine.clone();
-preview.process_key('s', Mode::Vietnamese);
-assert_eq!(preview.output(), "á");
-assert_eq!(engine.output(), "a");
-```
-
-Clones share the DFA cache instead of copying it. They can read cached transitions but never add new ones. While a clone is alive, the original also handles cache misses without storing them; it can cache again from the next word after all clones are dropped. Cloning still copies committed text when full-text tracking is enabled (the default).
-
-Two integration changes when upgrading from 0.6.1:
-
-- The C API is now an optional Cargo feature, `ffi`, enabled by default. Existing C builds need no change; Rust-only builds can opt out as shown below.
-- The cache accessors `dfa_state_count`, `dfa_arena_len`, `dfa_flat_len`, `dfa_states_capacity`, `dfa_arena_capacity`, and `dfa_flat_capacity` are no longer `const fn`. Call them at runtime rather than in a const context.
-
-## What's new in 0.6.1
-
-Two orthography fixes for the `ươ`/`uơ` rimes:
-
-- Telex `uow` (VNI `uo7`) after `c`, `k` or with no onset now shows `ươ` at once (`cuow` →
-  `cươ`, `uow` → `ươ`, `uowr` → `ưở`) instead of `uơ` that the next key changes. After
-  `h kh qu th` it stays `uơ` (`thuow` → `thuơ`, `thuowr` → `thuở`).
-- Telex `o` after a two-horn `ươ` now swaps it for `uô` (`ruowifo` → `ruồi`, `muownso` →
-  `muốn`, `chuowngo` → `chuông`) instead of falling back to raw keys. The same holds after a
-  `uw`-typed `ư` (`xuwoongs` → `xuống`).
-
-See [CHANGELOG.md](CHANGELOG.md) for the full list.
-
-## What's new in 0.6.0 (compared to 0.5.x)
-
-### The `f`, `j`, `w` onsets can be turned off (`Config::extended_onsets`)
-
-0.5.x always accepts the extended phonetic onsets; 0.6.0 keeps that as the default and adds a
-switch. With `extended_onsets = false` the keys stay literal, so words such as `just` and
-`ferry` survive auto-correct. `z` is accepted either way.
-
-| Method | Keys | 0.5.x · 0.6.0 default | `extended_onsets = false` |
-|---|---|---|---|
-| Telex | `jaayj` | `jậy` | `jaayj` |
-| Telex | `just` | `jút` | `just` |
-| VNI | `ja65` | `jậ` | `ja65` |
-| VIQR | `ja^.` | `jậ` | `ja^.` |
-
-C API: flag bit `0x80` (`BAMBOO_CONFIG_NO_EXTENDED_ONSETS`) turns the onsets off; flags saved
-before 0.6.0 lack the bit and keep the 0.5.x behavior.
-
-### Extended finals (`Config::extended_finals`, opt-in)
-
-New in 0.6.0 and off by default: `g`, `k`, `nk`, `h` stand in for the finals `ng`, `c`, `nh`,
-`nh`, so a tone lands the same whether it is typed before or after the final:
-
-| Method | Keys | 0.5.x · 0.6.0 default | `extended_finals = true` |
-|---|---|---|---|
-| Telex | `nhuwgx` or `nhuwxg` | kept as typed | `nhữg` |
-| Telex | `khoks` or `khosk` | kept as typed | `khók` |
-| Telex | `minkf` or `mifnk` | kept as typed | `mìnk` |
-| VNI | `nhu7g4` or `nhu74g` | kept as typed | `nhữg` |
-| VNI | `khok1` or `kho1k` | kept as typed | `khók` |
-| VNI | `mink2` or `mi2nk` | kept as typed | `mìnk` |
-| VIQR | `nhu+g~` or `nhu+~g` | kept as typed | `nhữg` |
-| VIQR | `khok'` or `kho'k` | kept as typed | `khók` |
-
-The finals are checked as the standard ones, not added to the spelling: `trigj` stays `trigj`
-(`ing` is not a rime). English words ending in these finals may change, e.g. `book` -> `bôk`.
-C API: flag bit `0x100` (`BAMBOO_CONFIG_EXTENDED_FINALS`) turns it on.
-
-### Changing the config mid-word (`set_config`)
-
-0.5.x kept hint and bypass state from the old config mid-word. 0.6.0 re-types the keys of the
-active word under the new config on the next edit, as if a new engine with the new config had
-typed them (VNI: `ja6`, turn `extended_onsets` off, `5` gives `ja65`):
-
-| Scenario (Telex) | 0.5.x | 0.6.0 |
-|---|---|---|
-| auto-correct off: `fac`, turn `extended_onsets` off, `s` | `facs` | `fác` |
-| `jaa`, turn `extended_onsets` on, `restore_last_word_as(Vietnamese)`, `s` | `jâs` | `jấ` |
-| `undo_last_key()` right after the change | nothing | undoes the last key |
-
-Compositions that cannot be re-typed faithfully (rebuilt text, English-mode keys, a re-type
-that would commit mid-word, or a next key that ends the word) are kept as they are; see the
-`set_config` documentation.
-
-### Buffer overflow is a signaled word boundary (issue #41)
-
-0.5.x silently reset the composition when the 32-slot transformation buffer filled mid-word;
-delta-based hosts rendered that as deleting dozens of already-committed characters. 0.6.0
-finishes the composition as a word, starts a new one with the current key, and tells the host
-through `EditDelta::committed` / `Engine::just_committed()` (see "Delta Updates for Text
-Editors").
-
-### Also fixed in 0.6.0
-
-- `process_key_edit` after `commit`, `undo_last_key`, `remove_last_output_char`,
-  `restore_last_word_as` or `rebuild_from_text` now diffs against the current preedit (0.5.x
-  hosts deleted text they should keep).
-- **Hybrid engine**: Rule-based transformations + Lazy JIT DFA caching
-- **SWAR / Vectorized matching**: Branchless 8-byte word lookups for transition routing
-- **Parallel batch processing**: Rayon-powered work-stealing for bulk text processing (`parallel` feature)
-- **Zero heap allocation** in core processing path (stack-allocated buffers)
-- **O(1) backspace** via compact 8-byte snapshot stack
-- **O(N) single-pass** spelling validation
-- **FFI** for C/C++ integration and **WASM** bindings
-- **Legacy charset conversion** to and from Unicode for 16 Vietnamese encodings
+See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ## Installation
 
@@ -151,7 +47,14 @@ bamboo-core = { version = "0.7.1", default-features = false }
 
 Cargo merges dependency features: every dependent must disable the defaults, and none may explicitly enable `ffi`.
 
-### Legacy Charset Conversion (0.5.1)
+### Upgrading from 0.6.x
+
+In 0.7, the `dfa_state_count`, `dfa_arena_len`, `dfa_flat_len`, `dfa_states_capacity`,
+`dfa_arena_capacity`, and `dfa_flat_capacity` accessors are no longer `const fn`; call them
+at runtime. The `ffi` feature is enabled by default, so existing default-feature builds keep
+the C API. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+## Legacy Charset Conversion
 
 `encode_charset` converts Unicode to a legacy Vietnamese encoding, while
 `decode_charset` converts supported legacy text back to Unicode. Decoding uses the longest
@@ -172,41 +75,6 @@ assert_eq!(
 
 VIQR punctuation that would otherwise extend the preceding letter is escaped with `\\`, so
 encoding and decoding preserve ordinary prose such as sentence-ending full stops and questions.
-
-### Migration Notes from 0.5.0
-
-Version 0.5.0 introduces named APIs for operations whose boolean arguments were easy to
-misread. The old APIs remain source-compatible, emit deprecation warnings, and are planned
-for removal in 1.0.0.
-
-| Deprecated API | Replacement |
-|---|---|
-| `remove_last_char(true)` | `undo_last_key()` or `undo_last_key_with(ToneRefresh::Recompute)` |
-| `remove_last_char(false)` | `undo_last_key_with(ToneRefresh::PreserveSnapshot)` |
-| `restore_last_word(true)` | `restore_last_word_as(LastWordForm::Vietnamese)` |
-| `restore_last_word(false)` | `restore_last_word_as(LastWordForm::RawKeystrokes)` |
-| `is_valid(true)` | `is_valid_word()` |
-| `is_valid(false)` | `is_valid_prefix()` |
-| `std_tone_style(true)` | `tone_style(ToneStyle::Modern)` |
-| `std_tone_style(false)` | `tone_style(ToneStyle::Traditional)` |
-| `process_key_delta(...)` | `process_key_edit(...)`, returning named `EditDelta` fields |
-| `process_key_delta_into(...)` | `process_key_edit_into(...)` |
-
-Boolean configuration switches such as `auto_correct(bool)` and `free_tone_marking(bool)`
-remain unchanged because they express ordinary enabled/disabled state.
-
-### Migration Notes from 0.5.x (0.6.0 is breaking)
-
-`Config` and `EditDelta` gained public fields, so struct literals listing every field no longer
-compile. Add `..Default::default()`, use `Config::builder()`, or fill the new fields:
-
-- `Config::extended_onsets` (default `true`) — set it to `false` to keep `f`, `j`, `w` literal.
-- `Config::extended_finals` (default `false`).
-- `EditDelta::committed` — see "Delta Updates for Text Editors" above.
-
-Mid-word `set_config` re-types the active word under the new config on the next edit (see
-"What's new in 0.6.0" above); `EditDelta` hosts should also read "Delta Updates for Text
-Editors" below.
 
 ## C and C++ integration
 
@@ -289,6 +157,8 @@ Typing the same tone key twice in a row is an intentional undo: the tone is
 removed and the key is typed as a literal letter.
 
 ```rust
+use bamboo_core::{Engine, InputMethod, Mode};
+
 let mut engine = Engine::new(InputMethod::telex());
 assert_eq!(engine.process("ass", Mode::Vietnamese), "as");
 ```
@@ -351,6 +221,8 @@ Two backspace modes are available:
   keeping mark/tone transformations on earlier characters. `tiếng` + DEL -> `tiến`:
 
 ```rust
+use bamboo_core::{Engine, InputMethod, Mode};
+
 let mut engine = Engine::new(InputMethod::telex());
 engine.process_str("tieesng", Mode::Vietnamese);
 assert_eq!(engine.output(), "tiếng");
@@ -376,7 +248,8 @@ assert_eq!(engine.get_processed_str(OutputOptions::FULL_TEXT), "Trăng");
 
 ## Performance & Benchmarks
 
-Bamboo Core is architected for zero heap allocations in the interactive typing loop, sub-microsecond keystroke latency, and high CPU cache efficiency via L1 cache line packing and SWAR vector matching. In `v0.6.0`, the `Engine` footprint is 1104 B (hot-first field layout, 32-transformation window, no persisted scratch stacks, lazy DFA arenas, 8-byte snapshots), with an L1-resident working set well under 4 KB per keystroke; DFA states are 64 B single-cache-line (popcount-rank transitions, no key array).
+Bamboo Core combines rule-based composition with a lazy DFA cache. The allocation regression
+suite checks warmed typing, output polling, edit deltas and undo.
 
 Measured `0.7.0` against the `0.7.1` engine code on x86_64 Linux (AMD Ryzen 7 H 255,
 Rust 1.101.0), using release builds with fat LTO. Each result is the median and range of
@@ -396,18 +269,19 @@ These microbenchmarks measure complete input strings, not individual keystrokes 
 workloads. Differences below 5% are inconclusive; allocations and memory were not measured
 in this comparison. Reopening adds a boxed 32-transformation stash per engine.
 
-> **Note for developers:** bench binaries run a fast smoke under `cargo test --all-targets`; the full suites (including multi-minute EXTREME memory profiles) run only under `cargo bench`. Per-keystroke polling loops should prefer `get_processed_str_cow` over `get_processed_str` to borrow cached output instead of allocating.
+Benchmark binaries run a short smoke test under `cargo test --all-targets`; full suites run
+under `cargo bench`.
 
 ## Architecture
 
-The codebase follows a modular domain-driven architecture designed for zero allocations and extreme CPU cache locality:
+The engine separates composition, input methods, orthography and output:
 
-- **`engine` (`src/engine/`)**: Core state machine managing active syllable compositions (`TransformationStack`), Counting Sort pre-partitioned rule index tables (`EngineRules`), $O(1)$ keystroke rollback snapshots (8-byte `Snapshot`), and word restoration.
+- **`engine` (`src/engine/`)**: Composition state, rule lookup, undo snapshots and word restoration.
 - **`input_method` (`src/input_method/`)**: Input method definitions (Telex, VNI, VIQR, Microsoft layout) with zero-copy rule sharing across instances via `Arc<EngineRules>` and `Arc<InputMethod>`.
 - **`orthography` (`src/orthography/`)**: Vietnamese orthography domain covering character phonetics, dense diacritic and tone tables, $O(1)$ bitmask syllable validation (`spelling`), and CVC syllable boundary extraction.
 - **`dfa` (`src/dfa/`)**: JIT cache with flat arena storage (lazy arenas, 8192-state freeze cap), 128-bit bitset fast rejection, branchless popcount-rank transition lookup, 64 B single-cache-line states, and canvas flattener.
 - **`encoder` (`src/encoder/`)**: Legacy encoding and decoding for 16 Vietnamese character sets (TCVN3, VNI-Windows, VIQR, VISCII, VPS, etc.); the typed `Cow` APIs borrow unchanged text.
-- **`ffi` (`src/ffi.rs`) & `wasm` (`src/wasm.rs`)**: Safe C-ABI bindings with `#![deny(unsafe_op_in_unsafe_fn)]` and WebAssembly wrappers.
+- **`ffi` (`src/ffi.rs`) & `wasm` (`src/wasm.rs`)**: C-ABI bindings and WebAssembly wrappers.
 
 ## License
 
